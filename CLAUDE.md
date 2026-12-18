@@ -256,6 +256,34 @@ build via `pobBuildToInventorySnapshot`/`pobBuildToPassiveTree`/
 `pobBuildToCharacterState`, so all three data sources answer the same tool
 surface rather than needing separate tools per source.
 
+## Campaign leveling (target build)
+
+A **target build** (`src/adapters/target-build.ts`, stored at
+`configDir()/target-build.json`) is the guide the player is leveling toward,
+deliberately separate from the active build (the character as it is now) and
+never auto-selected or refreshed -- only `set_target_build`/
+`clear_target_build` change it. `pob-parser.ts`'s `parsePobLevelingPlan`
+reads *every* `<Spec>`/`<SkillSet>`/`<ItemSet>` (not just the active one,
+which `parsePobXml` still returns unchanged) into three independent
+checkpoint lists, each with a `minLevel` inferred from its `title`
+attribute by `src/build/campaign.ts`'s `inferCheckpointLevel`.
+`campaign.ts` also holds the pure logic `audit_campaign_progress` uses:
+`CAMPAIGN_STAGES` (PoE2 1.0's six acts, -10% elemental resistance each,
+-60% at area level 65 -- community-sourced, fix in place if a patch moves
+it), `selectCheckpoint` (by level, with an explicit `method` field so a
+fallback is never presented as a confident match), and the gem/gear/
+resistance diffs. Passive ordering is `tree-data.ts`'s
+`planPassiveAllocationFromNodes`: a BFS from the current allocation that
+only steps into the target spec's own nodes (so it follows the guide's
+path), never walks the export's skill-less root node (which links every
+class start), and seeds a fresh character from the `classStartIndex` node
+bordering the build. `auditCampaignProgressHandler` (handlers.ts) gets the
+character level from the latest `Client.txt` level-up (name-filtered only
+when the active build came from poe.ninja -- a PoB import's
+`identity.characterName` is its class name) or the active build, and the
+act from the latest `instance_created` area level. Every section degrades on
+its own and records why in `dataGaps`.
+
 ## Trade Search & Upgrade Tools (No GGG Client ID Required)
 
 `src/adapters/trade.ts` interacts directly with GGG's official Path of Exile 2 trade site (`www.pathofexile.com/trade2`):

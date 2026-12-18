@@ -357,3 +357,152 @@ export async function findNearbyPassiveUpgrades(
       ". Hop count approximates extra points required, not a guaranteed final cost -- verify the actual path in-game or PoB before committing.",
   };
 }
+
+// ---------------------------------------------------------------------------
+// Campaign pathing: order a target spec's missing nodes from the current allocation
+// ---------------------------------------------------------------------------
+
+export interface PlannedPassiveNode extends ResolvedPassiveNode {
+  /**
+   * Points needed from the current allocation to reach this node while only
+   * walking through the target spec's own nodes (i.e. along the guide's path),
+   * this node included. null for nodes the guide path can't reach from where
+   * the character is now (see `offPathNodes`).
+   */
+  pointsFromCurrent: number | null;
+  /** Already-allocated or earlier-planned node this one connects from, or null. */
+  connectsFrom: number | null;
+}
+
+export interface PassiveAllocationPlan {
+  /** Missing main-tree nodes in allocation order (nearest first), small passives included. */
+  orderedNodes: PlannedPassiveNode[];
+  /** Missing notables/keystones from `orderedNodes`, nearest first -- the headline "what to path to next". */
+  nextNotables: PlannedPassiveNode[];
+  /** Missing ascendancy nodes (allocated separately, via ascendancy trials). */
+  missingAscendancyNodes: ResolvedPassiveNode[];
+  /** Missing target nodes the guide's path can't reach from the current allocation (tree has diverged). */
+  offPathNodes: ResolvedPassiveNode[];
+  /** Nodes the character has that the target spec doesn't -- respec candidates. */
+  extraNodes: ResolvedPassiveNode[];
+  missingCount: number;
+  note: string;
+}
+
+function resolveRaw(nodes: Record<string, RawTreeNode>, id: number): ResolvedPassiveNode {
+  const node = nodes[String(id)];
+  if (!node) return emptyResolution(id);
+  return {
+    id,
+    name: firstString(node, ["name", "dn"]),
+    isKeystone: firstBoolean(node, ["isKeystone", "ks"]),
+    isNotable: firstBoolean(node, ["isNotable", "not"]),
+    isMastery: firstBoolean(node, ["isMastery", "m"]),
+    ascendancyId: firstString(node, ["ascendancyId", "ascendancyName"]),
+    stats: statLines(node),
+  };
+}
+
+/**
+ * Pure core of `planPassiveAllocation` -- takes the tree export's `nodes`
+ * map directly so it's testable with a tiny fixture graph.
+ *
+ * Breadth-first from the current allocation, stepping ONLY into nodes the
+ * target spec allocates, so the order follows the guide's own path rather
+ * than inventing a shorter route through nodes the guide skips. The export's
+ * root node (no `skill` field, linked to every class start) is never walked,
+ * or it would make every class start look one step from every other. A
+ * fresh character with nothing allocated is seeded from whichever class
+ * start node (`classStartIndex`) touches the target spec.
+ */
+export function planPassiveAllocationFromNodes(
+  nodes: Record<string, RawTreeNode>,
+  allocatedIds: number[],
+  targetIds: number[]
+): Omit<PassiveAllocationPlan, "note"> {
+  const allocated = new Set(allocatedIds.map(String));
+  const target = new Set(targetIds.map(String));
+  const isAscendancy = (id: string) => Boolean(nodes[id] && firstString(nodes[id], ["ascendancyId", "ascendancyName"]));
+  const isRoot = (id: string) => !nodes[id] || nodes[id].skill === undefined;
+
+  const missing = [...target].filter((id) => !allocated.has(id));
+  const missingAscendancy = missing.filter(isAscendancy);
+  const missingMain = new Set(missing.filter((id) => !isAscendancy(id)));
+
+  const seeds = new Set([...allocated].filter((id) => !isAscendancy(id)));
+  // Class start nodes aren't always listed in a spec's node list -- add the one bordering this build.
+  for (const [id, node] of Object.entries(nodes)) {
+    if (node.classStartIndex === undefined || seeds.has(id)) continue;
+    const touches = connectedIds(node).some((n) => target.has(n) || allocated.has(n));
+    if (touches) seeds.add(id);
+  }
+
+  const distance = new Map<string, number>();
+  const parent = new Map<string, string | null>();
+  let frontier = [...seeds];
+  for (const id of frontier) distance.set(id, 0);
+  const order: string[] = [];
+  for (let step = 1; frontier.length > 0; step++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      const node = nodes[id];
+      if (!node) continue;
+      for (const neighbor of connectedIds(node)) {
+        if (distance.has(neighbor) || !missingMain.has(neighbor) || isRoot(neighbor)) continue;
+        distance.set(neighbor, step);
+        parent.set(neighbor, seeds.has(id) && !allocated.has(id) ? null : id);
+        next.push(neighbor);
+        order.push(neighbor);
+      }
+    }
+    frontier = next;
+  }
+
+  const orderedNodes: PlannedPassiveNode[] = order.map((id) => ({
+    ...resolveRaw(nodes, Number(id)),
+    pointsFromCurrent: distance.get(id) ?? null,
+    connectsFrom: parent.get(id) != null ? Number(parent.get(id)) : null,
+  }));
+  const reached = new Set(order);
+
+  return {
+    orderedNodes,
+    nextNotables: orderedNodes.filter((n) => n.isNotable || n.isKeystone),
+    missingAscendancyNodes: missingAscendancy.map((id) => resolveRaw(nodes, Number(id))),
+    offPathNodes: [...missingMain].filter((id) => !reached.has(id)).map((id) => resolveRaw(nodes, Number(id))),
+    extraNodes: [...allocated].filter((id) => !target.has(id)).map((id) => resolveRaw(nodes, Number(id))),
+    missingCount: missing.length,
+  };
+}
+
+/** Ordered "what to allocate next" plan from the current allocation toward a target spec. Never throws. */
+export async function planPassiveAllocation(allocatedIds: number[], targetIds: number[]): Promise<PassiveAllocationPlan> {
+  const envelope = await getTreeData();
+  if (!envelope) {
+    const allocated = new Set(allocatedIds);
+    const missing = targetIds.filter((id) => !allocated.has(id));
+    return {
+      orderedNodes: [],
+      nextNotables: [],
+      missingAscendancyNodes: [],
+      offPathNodes: missing.map(emptyResolution),
+      extraNodes: allocatedIds.filter((id) => !targetIds.includes(id)).map(emptyResolution),
+      missingCount: missing.length,
+      note:
+        `Could not load the passive tree dataset from ${TREE_DATA_URL} (offline, no cache), so missing nodes ` +
+        "are listed by raw id only, unordered.",
+    };
+  }
+  const plan = planPassiveAllocationFromNodes(envelope.data.nodes ?? {}, allocatedIds, targetIds);
+  return {
+    ...plan,
+    note:
+      `Ordered along the target spec's own path (GGG's official PoE2 tree export, cached ${envelope.fetchedAt}). ` +
+      "'pointsFromCurrent' counts passive points from your current allocation to that node, itself included. " +
+      (plan.offPathNodes.length > 0
+        ? `${plan.offPathNodes.length} target node(s) aren't reachable along the guide's path from your current ` +
+          "allocation -- your tree has diverged from the guide there; consider the 'extraNodes' respec candidates. "
+        : "") +
+      "Ascendancy nodes are listed separately since they're allocated through ascendancy trials, not passive points.",
+  };
+}

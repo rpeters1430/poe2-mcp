@@ -240,6 +240,105 @@ export function registerTools(server: McpServer, log: ClientLogTailer): void {
   );
 
   server.registerTool(
+    "set_target_build",
+    {
+      title: "Set the target (guide) build to level toward",
+      description:
+        "Save a leveling guide's Path of Building 2 export as the TARGET build -- what the player is working " +
+        "toward through the campaign -- kept separate from the active build (the character as it is now). Reads " +
+        "every tree spec / skill set / item set in the PoB (guides usually have one per act or level band, e.g. " +
+        "'Act 2', 'Level 24', 'Endgame') and infers each one's level from its title. Accepts a share code, a " +
+        "pobb.in / poe.ninja link, or a file in the configured PoB2 Builds folder. Use when the player shares a " +
+        "guide or says 'this is the build I'm going for'.",
+      inputSchema: {
+        code: z.string().optional().describe("PoB2 share code, or a pobb.in / poe.ninja build link"),
+        filePath: z.string().optional().describe("A .xml build inside the configured PoB2 Builds folder (instead of 'code')"),
+        label: z.string().max(200).optional().describe("Short name for the target, e.g. the guide's title"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    async (options) => {
+      try {
+        return jsonResult(await handlers.setTargetBuildHandler(options));
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_target_build",
+    {
+      title: "Show the target build's checkpoints",
+      description:
+        "List the saved target build's checkpoints: each tree spec, skill set and item set with its title and " +
+        "inferred minimum level. Use to confirm which checkpoint titles exist before auditing a specific one.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        return jsonResult(handlers.getTargetBuildHandler());
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "clear_target_build",
+    {
+      title: "Clear the target build",
+      description: "Forget the saved target build (e.g. the player switched guides). The active build is untouched.",
+      inputSchema: {},
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async () => {
+      try {
+        return jsonResult(handlers.clearTargetBuildHandler());
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "audit_campaign_progress",
+    {
+      title: "Audit the character against the target build's current checkpoint",
+      description:
+        "Campaign leveling check: compares the current character with the target build's checkpoint for its " +
+        "level. Returns (1) passives: missing notables in the order the guide paths to them, with points needed " +
+        "from the current allocation, missing ascendancy nodes, and respec candidates; (2) gems: missing skills, " +
+        "missing/extra supports, under-leveled gems, and gems first appearing at the next checkpoint; (3) gear: " +
+        "slot-by-slot vs. the checkpoint's item set, flagging uniques the guide uses; (4) resistances after the " +
+        "current act's elemental resistance penalty (-10% per act, -60% at maps), plus the shortfall at the next " +
+        "act. Character level and act come from Client.txt / the active build unless passed. Use for 'how's my " +
+        "build', 'what should I do next', after a level-up or act transition, or before an act boss. Check " +
+        "'dataGaps' and each section's 'selection' before stating anything as certain.",
+      inputSchema: {
+        characterLevel: z.number().int().min(1).max(100).optional().describe("Override the detected character level"),
+        areaLevel: z.number().int().min(1).max(100).optional().describe("Override the detected area level (sets the act / resistance penalty)"),
+        treeCheckpoint: z.string().optional().describe("Force a tree spec by index ('0') or title ('Act 3')"),
+        skillCheckpoint: z.string().optional().describe("Force a skill set by index or title"),
+        gearCheckpoint: z.string().optional().describe("Force an item set by index or title"),
+        sections: z
+          .array(z.enum(["passives", "gems", "gear", "resistances"]))
+          .optional()
+          .describe("Only run these sections (default: all)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (options) => {
+      try {
+        return jsonResult(await handlers.auditCampaignProgressHandler(log, options));
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
     "search_passive_tree_nodes",
     {
       title: "Search the passive tree by name",

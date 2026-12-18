@@ -283,6 +283,64 @@ export interface PobBuildSnapshot {
   note: string;
 }
 
+// ---------------------------------------------------------------------------
+// Target build / campaign leveling plan (set_target_build, audit_campaign_progress)
+// ---------------------------------------------------------------------------
+
+/**
+ * Where a checkpoint's level came from: parsed from its title ("Level 24",
+ * "Lv 1-12", "Act 3", "Endgame"), or unknown (title has no level hint, so
+ * only its position in the PoB's list orders it).
+ */
+export type CheckpointLevelSource = "title_level" | "title_act" | "title_endgame" | "unknown";
+
+export interface CheckpointMeta {
+  /** 0-based position within its own list (tree specs, skill sets, or item sets) in the PoB. */
+  index: number;
+  title: string | null;
+  /** Lowest character level this checkpoint is meant for, or null when the title gives no hint. */
+  minLevel: number | null;
+  levelSource: CheckpointLevelSource;
+  /** True for the set PoB had selected as active when exported. */
+  activeInPob: boolean;
+}
+
+export interface TreeCheckpoint extends CheckpointMeta {
+  spec: PobPassiveSpec;
+}
+
+export interface SkillCheckpoint extends CheckpointMeta {
+  skills: PobSkillGroup[];
+}
+
+export interface GearCheckpoint extends CheckpointMeta {
+  equipment: InventoryItem[];
+}
+
+/**
+ * Every titled tree spec / skill set / item set in a PoB2 export -- leveling
+ * guides usually ship one per act or level band ("Act 1", "Level 24", ...).
+ * The three lists are kept independent because guides rarely keep them in
+ * lockstep (5 tree specs but 3 skill sets is common).
+ */
+export interface PobLevelingPlan {
+  treeCheckpoints: TreeCheckpoint[];
+  skillCheckpoints: SkillCheckpoint[];
+  gearCheckpoints: GearCheckpoint[];
+}
+
+export interface TargetBuildRecord {
+  version: 1;
+  savedAt: string;
+  /** Free-text label the player gave (e.g. guide name), or null. */
+  label: string | null;
+  /** Where it came from (share code/pobb.in link, file path) -- informational only. */
+  sourceDescription: string | null;
+  /** The PoB's own active-set snapshot (what the guide shows as its "final" state when exported). */
+  build: PobBuildSnapshot;
+  plan: PobLevelingPlan;
+}
+
 export type ActiveBuildOrigin =
   | "explicit_code"
   | "explicit_file"
