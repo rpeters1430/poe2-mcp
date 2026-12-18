@@ -35,13 +35,31 @@ import {
   updateActiveBuildProgress,
   type UpdateActiveBuildProgressOptions,
 } from "../adapters/active-build.js";
-import { parsePobXml } from "../build/pob-parser.js";
+import { parsePobLevelingPlan, parsePobXml } from "../build/pob-parser.js";
+import { clearTargetBuild, loadTargetBuild, saveTargetBuild } from "../adapters/target-build.js";
+import {
+  campaignStageForAreaLevel,
+  checkResistances,
+  describeCheckpoint,
+  diffGear,
+  diffGems,
+  nextCampaignStage,
+  selectCheckpoint,
+} from "../build/campaign.js";
 import { resolvePobXml } from "../build/pob-decode.js";
 import { validatePobBuildFile, readPobBuildFile } from "../adapters/pob.js";
 import { getLatestClipboardItem } from "../adapters/clipboard-store.js";
 import { createTradeSearch, findTradeUpgrades, type FindTradeUpgradesOptions } from "../adapters/trade.js";
-import { resolveNodeNames, searchNodesByName, findNearbyPassiveUpgrades } from "../adapters/tree-data.js";
-import type { ActiveBuildRecord, GameEventType, InventorySnapshot, TradeSearchOptions } from "../types.js";
+import { resolveNodeNames, searchNodesByName, findNearbyPassiveUpgrades, planPassiveAllocation } from "../adapters/tree-data.js";
+import type {
+  ActiveBuildRecord,
+  GameEventType,
+  InventoryItem,
+  InventorySnapshot,
+  PobSkillGroup,
+  TargetBuildRecord,
+  TradeSearchOptions,
+} from "../types.js";
 
 export function activeBuildContext(record: ActiveBuildRecord) {
   const ageMs = Math.max(0, Date.now() - Date.parse(record.refreshedAt));
@@ -708,4 +726,323 @@ export async function createTradeSearchHandler(options: TradeSearchOptions) {
     resolvedLeague = active?.identity.league ?? "Standard";
   }
   return createTradeSearch({ ...options, league: resolvedLeague });
+}
+
+// ---------------------------------------------------------------------------
+// Target build + campaign audit (set_target_build / get_target_build /
+// clear_target_build / audit_campaign_progress)
+// ---------------------------------------------------------------------------
+
+async function readPobInput(input: { code?: string; filePath?: string }) {
+  if (input.filePath) {
+    const buildsDir = resolvePobBuildsDir();
+    if (!buildsDir) throw new Error("Set POE2_POB_BUILDS_PATH before loading a local build file.");
+    const sourceFile = validatePobBuildFile(input.filePath, buildsDir);
+    return { xml: await resolvePobXml(readPobBuildFile(sourceFile, buildsDir)), sourceDescription: `file:${sourceFile}` };
+  }
+  if (input.code) {
+    const trimmed = input.code.trim();
+    const isLink = /^https?:\/\//i.test(trimmed);
+    return {
+      xml: await resolvePobXml(trimmed),
+      sourceDescription: isLink ? trimmed : `share code (${trimmed.length} chars)`,
+    };
+  }
+  throw new Error("Pass either 'code' (PoB2 share code or pobb.in/poe.ninja link) or 'filePath'.");
+}
+
+function skillNames(groups: PobSkillGroup[]): string[] {
+  return groups
+    .filter((g) => g.enabled)
+    .map((g) => g.gems.find((gem) => gem.enabled && !/^support/i.test(gem.skillId ?? ""))?.nameSpec ?? g.label)
+    .filter((n): n is string => Boolean(n));
+}
+
+export function targetBuildSummary(record: TargetBuildRecord) {
+  const { plan, build } = record;
+  return {
+    label: record.label,
+    savedAt: record.savedAt,
+    sourceDescription: record.sourceDescription,
+    className: build.className,
+    ascendClassName: build.ascendClassName,
+    pobLevel: build.level,
+    treeCheckpoints: plan.treeCheckpoints.map((c) => ({
+      ...describeCheckpoint(c),
+      activeInPob: c.activeInPob,
+      allocatedNodeCount: c.spec.allocatedNodeIds.length,
+    })),
+    skillCheckpoints: plan.skillCheckpoints.map((c) => ({
+      ...describeCheckpoint(c),
+      activeInPob: c.activeInPob,
+      skills: skillNames(c.skills),
+    })),
+    gearCheckpoints: plan.gearCheckpoints.map((c) => ({
+      ...describeCheckpoint(c),
+      activeInPob: c.activeInPob,
+      slots: c.equipment.map((i) => `${i.slot}: ${i.name}${i.rarity && /unique/i.test(i.rarity) ? " (unique)" : ""}`),
+    })),
+  };
+}
+
+export async function setTargetBuildHandler(options: { code?: string; filePath?: string; label?: string }) {
+  const { xml, sourceDescription } = await readPobInput(options);
+  const build = parsePobXml(xml);
+  const plan = parsePobLevelingPlan(xml);
+  const record = saveTargetBuild(build, plan, { label: options.label ?? null, sourceDescription });
+  const unknownTitles = [...plan.treeCheckpoints, ...plan.skillCheckpoints, ...plan.gearCheckpoints].filter(
+    (c) => c.minLevel === null
+  ).length;
+  return {
+    success: true,
+    target: targetBuildSummary(record),
+    note:
+      "Saved as the target build (separate from the active build -- the character as it is now). " +
+      "Each checkpoint's minLevel is inferred from its PoB title ('Level 24', 'Act 3', 'Endgame', ...). " +
+      (unknownTitles > 0
+        ? `${unknownTitles} set(s) have no level hint in their title, so audit_campaign_progress falls back to ` +
+          "PoB's active set for those lists unless you pass a checkpoint explicitly (by index or title). "
+        : "") +
+      "Call audit_campaign_progress to compare the current character against the matching checkpoint.",
+  };
+}
+
+export function getTargetBuildHandler() {
+  const record = loadTargetBuild();
+  if (!record) {
+    return { available: false, note: "No target build set. Call set_target_build with the guide's PoB2 share code or link." };
+  }
+  return { available: true, target: targetBuildSummary(record) };
+}
+
+export function clearTargetBuildHandler() {
+  return { cleared: clearTargetBuild() };
+}
+
+export interface AuditCampaignOptions {
+  characterLevel?: number;
+  areaLevel?: number;
+  treeCheckpoint?: string;
+  skillCheckpoint?: string;
+  gearCheckpoint?: string;
+  sections?: Array<"passives" | "gems" | "gear" | "resistances">;
+}
+
+function latestLogNumber(log: ClientLogTailer, type: GameEventType, key: string, characterName?: string | null) {
+  const events = log.getRecentEvents({ types: [type], limit: 500 });
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (characterName && typeof e.data.character === "string" && e.data.character.toLowerCase() !== characterName.toLowerCase()) {
+      continue;
+    }
+    const value = e.data[key];
+    if (typeof value === "number") return { value, at: e.timestamp };
+  }
+  return null;
+}
+
+function trimNode(n: { id: number; name: string | null; isNotable: boolean; isKeystone: boolean; ascendancyId: string | null }) {
+  return { id: n.id, name: n.name, notable: n.isNotable || undefined, keystone: n.isKeystone || undefined };
+}
+
+/**
+ * Compare the current character against the target build's checkpoint for
+ * its level. Every section degrades independently: a missing GGG API, no
+ * active build, or no Client.txt only blanks the sections that need it, and
+ * `dataGaps` says which and why, so the AI never presents a guess as a fact.
+ */
+export async function auditCampaignProgressHandler(log: ClientLogTailer, options: AuditCampaignOptions = {}) {
+  const target = loadTargetBuild();
+  if (!target) {
+    throw new Error(
+      "No target build set. Ask the player for their guide's PoB2 share code or pobb.in link and call set_target_build first."
+    );
+  }
+  const sections = new Set(options.sections ?? ["passives", "gems", "gear", "resistances"]);
+  const dataGaps: string[] = [];
+  const active = await resolveActiveBuildRecord();
+  const activeName = active?.identity.characterName ?? null;
+  // PoB imports store the class name as identity.characterName (a PoB export has no character name), so only
+  // trust it to filter Client.txt level-ups when it came from poe.ninja, which carries the real name.
+  const realCharacterName =
+    active && (active.origin === "poe_ninja" || active.origin === "auto_poe_ninja") ? activeName : null;
+
+  // --- Character level: explicit > newest of (log level-up, active build) ---
+  let characterLevel: number | null = options.characterLevel ?? null;
+  let levelSource = "explicit";
+  if (characterLevel === null) {
+    const fromLog = latestLogNumber(log, "level_up", "level", realCharacterName);
+    const fromBuild = active?.build.level ?? null;
+    if (fromLog && (fromBuild === null || fromLog.value >= fromBuild)) {
+      characterLevel = fromLog.value;
+      levelSource = `client_log level_up at ${fromLog.at}`;
+    } else if (fromBuild !== null) {
+      characterLevel = fromBuild;
+      levelSource = `active build (${active!.origin}, refreshed ${active!.refreshedAt})`;
+    } else {
+      levelSource = "unknown";
+      dataGaps.push("Character level unknown (no active build, no level-up in Client.txt) -- pass characterLevel.");
+    }
+  }
+
+  // --- Campaign stage: explicit area level > latest generated area > approximate from character level ---
+  let areaLevel: number | null = options.areaLevel ?? null;
+  let stageSource = "explicit areaLevel";
+  if (areaLevel === null) {
+    const fromLog = latestLogNumber(log, "instance_created", "areaLevel");
+    if (fromLog) {
+      areaLevel = fromLog.value;
+      stageSource = `last generated area in Client.txt at ${fromLog.at}`;
+    } else if (characterLevel !== null) {
+      areaLevel = characterLevel;
+      stageSource = "approximated from character level (no area info in Client.txt)";
+    }
+  }
+  const stage = areaLevel !== null ? campaignStageForAreaLevel(areaLevel) : null;
+  const upcomingStage = stage ? nextCampaignStage(stage) : null;
+
+  const result: Record<string, unknown> = {
+    target: { label: target.label, className: target.build.className, ascendClassName: target.build.ascendClassName },
+    character: { name: realCharacterName ?? activeName, level: characterLevel, levelSource },
+    campaign: stage
+      ? {
+          stage: stage.label,
+          areaLevel,
+          source: stageSource,
+          elementalResistPenalty: stage.elementalResistPenalty,
+          nextStage: upcomingStage
+            ? { stage: upcomingStage.label, atAreaLevel: upcomingStage.minAreaLevel, elementalResistPenalty: upcomingStage.elementalResistPenalty }
+            : null,
+        }
+      : null,
+  };
+
+  // --- Passives ---
+  if (sections.has("passives")) {
+    const sel = selectCheckpoint(target.plan.treeCheckpoints, characterLevel, options.treeCheckpoint);
+    if (!sel.current) {
+      dataGaps.push("Target PoB has no passive tree specs.");
+    } else {
+      let allocated: number[] | null = null;
+      try {
+        allocated = (await getPassiveTree(undefined, log)).allocatedHashes;
+      } catch (err) {
+        dataGaps.push(`Couldn't read current passives (${err instanceof Error ? err.message : String(err)}).`);
+      }
+      if (allocated) {
+        const plan = await planPassiveAllocation(allocated, sel.current.spec.allocatedNodeIds);
+        let nextPreview: unknown = null;
+        if (sel.next) {
+          const currentSet = new Set(sel.current.spec.allocatedNodeIds);
+          const added = sel.next.spec.allocatedNodeIds.filter((id) => !currentSet.has(id));
+          const resolved = (await resolveNodeNames(added)).resolvedNodes;
+          nextPreview = {
+            checkpoint: describeCheckpoint(sel.next),
+            additionalNodes: added.length,
+            newNotables: resolved.filter((n) => n.isNotable || n.isKeystone).map((n) => n.name ?? `#${n.id}`),
+          };
+        }
+        result.passives = {
+          checkpoint: describeCheckpoint(sel.current),
+          selection: sel.method,
+          missingCount: plan.missingCount,
+          nextNotables: plan.nextNotables.slice(0, 8).map((n) => ({ ...trimNode(n), pointsFromCurrent: n.pointsFromCurrent, stats: n.stats })),
+          allocationOrder: plan.orderedNodes.slice(0, 20).map((n) => ({ ...trimNode(n), pointsFromCurrent: n.pointsFromCurrent })),
+          missingAscendancyNodes: plan.missingAscendancyNodes.map(trimNode),
+          offPathNodes: plan.offPathNodes.slice(0, 20).map(trimNode),
+          respecCandidates: plan.extraNodes.slice(0, 20).map(trimNode),
+          nextCheckpointPreview: nextPreview,
+          note: plan.note,
+        };
+      }
+    }
+  }
+
+  // --- Gems ---
+  if (sections.has("gems")) {
+    const sel = selectCheckpoint(target.plan.skillCheckpoints, characterLevel, options.skillCheckpoint);
+    if (!sel.current) {
+      dataGaps.push("Target PoB has no skill sets.");
+    } else if (!active || active.build.skills.length === 0) {
+      dataGaps.push(
+        "No linked gem data for the current character -- import it via import_poe_ninja_character or import_pob_build " +
+          "(GGG's API has no support-link data). Target gems for this checkpoint are still listed."
+      );
+      result.gems = {
+        checkpoint: describeCheckpoint(sel.current),
+        selection: sel.method,
+        targetSkills: sel.current.skills.filter((g) => g.enabled).map((g) => g.gems.filter((gem) => gem.enabled).map((gem) => gem.nameSpec)),
+      };
+    } else {
+      result.gems = {
+        checkpoint: describeCheckpoint(sel.current),
+        selection: sel.method,
+        ...diffGems(active.build.skills, sel.current.skills, sel.next?.skills ?? null),
+        nextCheckpoint: describeCheckpoint(sel.next),
+      };
+    }
+  }
+
+  // --- Gear ---
+  if (sections.has("gear")) {
+    const sel = selectCheckpoint(target.plan.gearCheckpoints, characterLevel, options.gearCheckpoint);
+    if (!sel.current) {
+      dataGaps.push("Target PoB has no item sets.");
+    } else {
+      let equipment: InventoryItem[] = [];
+      try {
+        equipment = (await getInventory(undefined, log)).equipment;
+      } catch (err) {
+        dataGaps.push(`Couldn't read current gear (${err instanceof Error ? err.message : String(err)}); compared against empty slots.`);
+      }
+      const slots = diffGear(equipment, sel.current.equipment);
+      result.gear = {
+        checkpoint: describeCheckpoint(sel.current),
+        selection: sel.method,
+        slots,
+        note:
+          "Rare items in a leveling PoB are usually examples of what to aim for (base type + key mods), not exact " +
+          "items to find -- judge 'different_item' slots by whether the current item covers the target's key " +
+          "mods. 'unique_missing' means the guide uses a specific unique there. Use find_trade_upgrades or " +
+          "create_trade_search to shop for a slot.",
+      };
+    }
+  }
+
+  // --- Resistances under the campaign penalty ---
+  if (sections.has("resistances")) {
+    if (!stage) {
+      dataGaps.push("Campaign stage unknown, so resistance penalty can't be applied -- pass areaLevel or characterLevel.");
+    } else {
+      try {
+        const defenses = await getDefenses(undefined, log);
+        const raw = {
+          fire: defenses.resistances.fire.raw,
+          cold: defenses.resistances.cold.raw,
+          lightning: defenses.resistances.lightning.raw,
+          chaos: defenses.resistances.chaos.raw,
+        };
+        result.resistances = {
+          stage: stage.label,
+          now: checkResistances(raw, stage),
+          atNextStage: upcomingStage ? { stage: upcomingStage.label, checks: checkResistances(raw, upcomingStage) } : null,
+          note:
+            "beforePenalty is the gear-only sum (get_defenses) -- passive-tree resistances and the permanent " +
+            "+resistance rewards from campaign bosses are NOT included, so real numbers are likely somewhat " +
+            "higher. Ask the player to confirm from their character sheet before calling a gap critical. Chaos " +
+            "resistance has no campaign penalty.",
+        };
+      } catch (err) {
+        dataGaps.push(`Couldn't read current resistances (${err instanceof Error ? err.message : String(err)}).`);
+      }
+    }
+  }
+
+  result.dataGaps = dataGaps;
+  result.note =
+    "Each list (tree/skills/gear) picks its own checkpoint by character level, because guides rarely keep them " +
+    "in lockstep; 'selection' says how each was chosen ('pob_active_fallback' means the titles had no level " +
+    "hints -- confirm with the player or pass the checkpoint explicitly). Prioritise: resistance shortfalls " +
+    "before the next act, then missing skills/supports, then the next notables, then gear.";
+  return result;
 }

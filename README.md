@@ -345,6 +345,10 @@ past your home network/router.
 | `search_passive_tree_nodes` | server → AI | Look up passive node ids by (partial) name, e.g. to resolve a passive the player names in chat |
 | `update_active_build_progress` | AI → server | Hand-track a level-up or passive allocation reported in chat, without needing a fresh PoB2/poe.ninja sync; starts a new hand-tracked build if none exists yet |
 | `find_passive_tree_upgrades` | server → AI | Unallocated notable/keystone nodes within a few hops of your current allocation, from the real tree graph |
+| `set_target_build` | AI → server | Save a leveling guide's PoB2 (code, pobb.in/poe.ninja link, or Builds-folder file) as the build you're leveling toward; reads every tree spec / skill set / item set as a level checkpoint |
+| `get_target_build` | server → AI | List the target build's checkpoints and their inferred levels |
+| `clear_target_build` | AI → server | Forget the target build (active build untouched) |
+| `audit_campaign_progress` | server → AI | Compare the character with the target checkpoint for its level: next notables in guide order with point costs, missing skills/supports/gem levels, gear by slot, resistances after the current act's penalty and at the next act |
 | `get_skill_setup` | server → AI | Current skill + linked support gems (accurate from a PoB2/poe.ninja import; a naming-heuristic guess otherwise) |
 | `get_defenses` | server → AI | Gear-only life/ES/armour/evasion/resistances/block/attributes |
 | `get_offense_stats` | server → AI | Gear-only weapon damage/crit/speed stats (not a DPS number) |
@@ -458,6 +462,38 @@ it) to the node id `addPassiveNodeIds` needs, using the same tree dataset as
 `get_passive_tree`'s node-name resolution above.
 
 ## A note on "optimize my build" tools
+
+### Campaign leveling toward a guide
+
+Give the AI a leveling guide's PoB2 (share code, pobb.in or poe.ninja link)
+and it saves it with `set_target_build` -- separate from the active build,
+which is your character as it is now. Guides usually keep one tree spec,
+skill set and item set per act or level band; each one's level is read from
+its title (`Level 24`, `Lvl 1-12`, `Act 3`, `Endgame`, `(28)`), and
+`get_target_build` lists what was found.
+
+`audit_campaign_progress` then picks the matching checkpoint for your level
+(each list separately, since guides rarely keep them in lockstep) and
+reports:
+
+- **Passives** -- the missing nodes in the order the guide's own tree reaches
+  them from your current allocation, with the points needed for each notable,
+  missing ascendancy nodes, nodes you have that the guide doesn't (respec
+  candidates), and a preview of the next checkpoint's new notables.
+- **Gems** -- missing skills, missing/extra supports, gems below the guide's
+  level, and gems that first appear at the next checkpoint.
+- **Gear** -- slot by slot against the checkpoint's item set, flagging uniques
+  the guide relies on and empty slots.
+- **Resistances** -- your gear's resistances after the current act's penalty
+  (-10% elemental per act, -60% from area level 65), plus the shortfall you'll
+  have at the next act.
+
+Character level comes from `Client.txt` level-ups or the active build; the
+act comes from the last generated area's level in `Client.txt`. Both can be
+passed explicitly. The act thresholds live in `src/build/campaign.ts`
+(`CAMPAIGN_STAGES`, PoE2 1.0) -- adjust them there if a patch moves them.
+Resistances are gear-only (no tree or campaign-boss bonuses), so treat a gap
+as something to confirm on the character sheet.
 
 `find_passive_tree_upgrades` and `get_skill_setup` exist to ground "how can I
 improve my passive tree / support gems" answers in real fetched data instead

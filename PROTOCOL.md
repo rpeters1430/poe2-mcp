@@ -49,6 +49,10 @@ reliably supports today.
 | `update_active_build_progress` | Local active-build state | Write-through (hand-tracked level/passive edits, no game-process access) |
 | `search_passive_tree_nodes` | GGG's official PoE2 tree export (cached) | On request (name → node id lookup) |
 | `find_passive_tree_upgrades` | GGG's official PoE2 tree export (cached) | On request (graph walk from current allocation) |
+| `set_target_build` | PoB2 share code / pobb.in / poe.ninja link / Builds-folder file | Write-through (local target-build state, no game-process access) |
+| `get_target_build` | Local target-build state | On request |
+| `clear_target_build` | Local target-build state | Write-through |
+| `audit_campaign_progress` | Target build + active build / GGG API + `Client.txt` + cached tree export | On request (pure comparison, nothing pushed) |
 | `get_skill_setup` | PoB2/poe.ninja active build, or GGG official API (flat, heuristic) | On request |
 | `get_passive_tree` | GGG official API | On request (network call) |
 | `get_defenses` | GGG official API (gear-only, computed) | On request (network call) |
