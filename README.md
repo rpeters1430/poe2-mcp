@@ -58,6 +58,7 @@ POE2_ACCOUNT_NAME=YourAccount-1234
 POE2_CONFIG_DIR_HOST=C:\Users\you\.config\poe2-mcp-server
 POE2_CLIENT_LOG_DIR_HOST=C:\Program Files (x86)\Steam\steamapps\common\Path of Exile 2\logs
 POE2_POB_BUILDS_DIR_HOST=C:\Users\you\Documents\Path of Building (PoE2)\Builds
+POE2_BUILD_PLANNER_DIR_HOST=C:\Users\you\Documents\My Games\Path of Exile 2\BuildPlanner
 POE2_SERVE_PORT=8787
 ```
 Then start the container:
@@ -345,7 +346,7 @@ past your home network/router.
 | `search_passive_tree_nodes` | server → AI | Look up passive node ids by (partial) name, e.g. to resolve a passive the player names in chat |
 | `update_active_build_progress` | AI → server | Hand-track a level-up or passive allocation reported in chat, without needing a fresh PoB2/poe.ninja sync; starts a new hand-tracked build if none exists yet |
 | `find_passive_tree_upgrades` | server → AI | Unallocated notable/keystone nodes within a few hops of your current allocation, from the real tree graph |
-| `set_target_build` | AI → server | Save a leveling guide's PoB2 (code, pobb.in/poe.ninja link, or Builds-folder file) as the build you're leveling toward; reads every tree spec / skill set / item set as a level checkpoint |
+| `set_target_build` | AI → server | Save a leveling guide's PoB2 (code, pobb.in/poe.ninja link, or Builds-folder file) and/or its Build Planner `.build` file as the build you're leveling toward; PoB sets become level checkpoints, `.build` level ranges give exact per-level timing |
 | `get_target_build` | server → AI | List the target build's checkpoints and their inferred levels |
 | `clear_target_build` | AI → server | Forget the target build (active build untouched) |
 | `audit_campaign_progress` | server → AI | Compare the character with the target checkpoint for its level: next notables in guide order with point costs, missing skills/supports/gem levels, gear by slot, resistances after the current act's penalty and at the next act |
@@ -487,6 +488,21 @@ reports:
 - **Resistances** -- your gear's resistances after the current act's penalty
   (-10% elemental per act, -60% from area level 65), plus the shortfall you'll
   have at the next act.
+
+**Build Planner `.build` files.** Guides (and poe.ninja) also export the
+game's own Build Planner format. Pass it to `set_target_build` alongside the
+PoB (or on its own, or later with `merge: true`). When its entries carry
+`level_interval` ranges, the audit is exact per level: passives and gems due
+now, what's coming up within the next 10 levels (`comingUp`,
+`upcomingGems`), passives to refund and leveling skills to retire
+(`refundNow`, `retireNow`), passives you took ahead of schedule
+(`takenEarly`), and the guide author's own notes. A `.build` has no item
+stats, only per-slot hints and unique names, so gear still comes from the
+PoB when there is one. Gems are matched by gem id, since internal names
+differ from in-game ones (`SupportGemPersistence` is Prolonged Duration I).
+Files can be pasted or read from the game's `BuildPlanner` folder
+(`POE2_BUILD_PLANNER_PATH`, auto-detected under `Documents/My Games/Path of
+Exile 2/BuildPlanner` on Windows).
 
 Character level comes from `Client.txt` level-ups or the active build; the
 act comes from the last generated area's level in `Client.txt`. Both can be

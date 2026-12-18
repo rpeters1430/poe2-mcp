@@ -162,6 +162,7 @@ function skillGroupsForSkillSet(skillSet: any): PobSkillGroup[] {
         (gem): PobGem => ({
           nameSpec: gem["@_nameSpec"] ?? "Unknown",
           skillId: gem["@_skillId"] ?? null,
+          gemId: gem["@_gemId"] ?? null,
           level: num(gem["@_level"]),
           quality: num(gem["@_quality"]),
           enabled: bool(gem["@_enabled"], true),

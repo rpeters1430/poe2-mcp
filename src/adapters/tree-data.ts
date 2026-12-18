@@ -424,8 +424,10 @@ export function planPassiveAllocationFromNodes(
   const target = new Set(targetIds.map(String));
   const isAscendancy = (id: string) => Boolean(nodes[id] && firstString(nodes[id], ["ascendancyId", "ascendancyName"]));
   const isRoot = (id: string) => !nodes[id] || nodes[id].skill === undefined;
+  // PoB lists the class start node in a spec; it's always allocated in-game, so it's never "missing" or "extra".
+  const isClassStart = (id: string) => nodes[id]?.classStartIndex !== undefined;
 
-  const missing = [...target].filter((id) => !allocated.has(id));
+  const missing = [...target].filter((id) => !allocated.has(id) && !isClassStart(id));
   const missingAscendancy = missing.filter(isAscendancy);
   const missingMain = new Set(missing.filter((id) => !isAscendancy(id)));
 
@@ -470,7 +472,7 @@ export function planPassiveAllocationFromNodes(
     nextNotables: orderedNodes.filter((n) => n.isNotable || n.isKeystone),
     missingAscendancyNodes: missingAscendancy.map((id) => resolveRaw(nodes, Number(id))),
     offPathNodes: [...missingMain].filter((id) => !reached.has(id)).map((id) => resolveRaw(nodes, Number(id))),
-    extraNodes: [...allocated].filter((id) => !target.has(id)).map((id) => resolveRaw(nodes, Number(id))),
+    extraNodes: [...allocated].filter((id) => !target.has(id) && !isClassStart(id)).map((id) => resolveRaw(nodes, Number(id))),
     missingCount: missing.length,
   };
 }
@@ -505,4 +507,22 @@ export async function planPassiveAllocation(allocatedIds: number[], targetIds: n
         : "") +
       "Ascendancy nodes are listed separately since they're allocated through ascendancy trials, not passive points.",
   };
+}
+
+/**
+ * Maps a node `id` slug (as used by GGG's .build files, e.g. "spells18") to
+ * its numeric node id (the PoB/GGG-API id space), or null for anything that
+ * isn't a tree node. Returns null overall when the tree dataset can't be
+ * loaded at all, so callers can say so rather than silently dropping passives.
+ */
+export async function loadSlugToNodeId(): Promise<((slug: string) => number | null) | null> {
+  const envelope = await getTreeData();
+  if (!envelope) return null;
+  const bySlug = new Map<string, number>();
+  for (const [key, node] of Object.entries(envelope.data.nodes ?? {})) {
+    const slug = node.id;
+    const numeric = Number(key);
+    if (typeof slug === "string" && Number.isFinite(numeric)) bySlug.set(slug, numeric);
+  }
+  return (slug: string) => bySlug.get(slug) ?? null;
 }

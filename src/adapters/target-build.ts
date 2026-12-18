@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { configDir } from "../config.js";
-import type { PobBuildSnapshot, PobLevelingPlan, TargetBuildRecord } from "../types.js";
+import type { BuildFilePlan, PobBuildSnapshot, PobLevelingPlan, TargetBuildRecord } from "../types.js";
 
 /**
  * The build the player is leveling TOWARD (a guide's PoB, usually with one
@@ -22,23 +22,23 @@ function isTargetRecord(value: unknown): value is TargetBuildRecord {
     value &&
       typeof value === "object" &&
       (value as TargetBuildRecord).version === 1 &&
-      (value as TargetBuildRecord).build &&
-      (value as TargetBuildRecord).plan
+      ((value as TargetBuildRecord).plan || (value as TargetBuildRecord).buildFile)
   );
 }
 
 export function saveTargetBuild(
-  build: PobBuildSnapshot,
-  plan: PobLevelingPlan,
+  parts: { build: PobBuildSnapshot | null; plan: PobLevelingPlan | null; buildFile: BuildFilePlan | null },
   options: { label?: string | null; sourceDescription?: string | null } = {}
 ): TargetBuildRecord {
+  if (!parts.plan && !parts.buildFile) throw new Error("A target build needs a PoB export, a .build file, or both.");
   const record: TargetBuildRecord = {
     version: 1,
     savedAt: new Date().toISOString(),
     label: options.label ?? null,
     sourceDescription: options.sourceDescription ?? null,
-    build,
-    plan,
+    build: parts.build,
+    plan: parts.plan,
+    buildFile: parts.buildFile,
   };
   fs.mkdirSync(configDir(), { recursive: true });
   const target = targetBuildPath();
@@ -56,7 +56,8 @@ export function saveTargetBuild(
 export function loadTargetBuild(): TargetBuildRecord | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(targetBuildPath(), "utf8"));
-    return isTargetRecord(parsed) ? parsed : null;
+    if (!isTargetRecord(parsed)) return null;
+    return { ...parsed, build: parsed.build ?? null, plan: parsed.plan ?? null, buildFile: parsed.buildFile ?? null };
   } catch {
     return null;
   }

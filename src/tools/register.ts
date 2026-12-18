@@ -247,13 +247,22 @@ export function registerTools(server: McpServer, log: ClientLogTailer): void {
         "Save a leveling guide's Path of Building 2 export as the TARGET build -- what the player is working " +
         "toward through the campaign -- kept separate from the active build (the character as it is now). Reads " +
         "every tree spec / skill set / item set in the PoB (guides usually have one per act or level band, e.g. " +
-        "'Act 2', 'Level 24', 'Endgame') and infers each one's level from its title. Accepts a share code, a " +
-        "pobb.in / poe.ninja link, or a file in the configured PoB2 Builds folder. Use when the player shares a " +
-        "guide or says 'this is the build I'm going for'.",
+        "'Act 2', 'Level 24', 'Endgame') and infers each one's level from its title. Also accepts the guide's " +
+        "in-game Build Planner '.build' file (JSON) -- its per-entry level ranges give exact passive/gem timing, " +
+        "so pass it alongside the PoB when the player has both (the PoB still supplies real gear). Accepts a " +
+        "share code, a pobb.in / poe.ninja link, a file in the PoB2 Builds folder, pasted .build contents, or a " +
+        ".build in the game's BuildPlanner folder. Use when the player shares a guide or says 'this is the build " +
+        "I'm going for'.",
       inputSchema: {
         code: z.string().optional().describe("PoB2 share code, or a pobb.in / poe.ninja build link"),
         filePath: z.string().optional().describe("A .xml build inside the configured PoB2 Builds folder (instead of 'code')"),
+        buildFile: z.string().optional().describe("Contents of a PoE2 Build Planner .build file (JSON), pasted"),
+        buildFilePath: z.string().optional().describe("A .build file inside the game's BuildPlanner folder (instead of 'buildFile')"),
         label: z.string().max(200).optional().describe("Short name for the target, e.g. the guide's title"),
+        merge: z
+          .boolean()
+          .optional()
+          .describe("When only a PoB or only a .build is given, keep the other half of the existing target (default false: replace)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
@@ -307,8 +316,8 @@ export function registerTools(server: McpServer, log: ClientLogTailer): void {
     {
       title: "Audit the character against the target build's current checkpoint",
       description:
-        "Campaign leveling check: compares the current character with the target build's checkpoint for its " +
-        "level. Returns (1) passives: missing notables in the order the guide paths to them, with points needed " +
+        "Campaign leveling check: compares the current character with the target build at its level (exact per " +
+        "level when the target has a .build file with level ranges; otherwise the PoB checkpoint for that level). Returns (1) passives: missing notables in the order the guide paths to them, with points needed " +
         "from the current allocation, missing ascendancy nodes, and respec candidates; (2) gems: missing skills, " +
         "missing/extra supports, under-leveled gems, and gems first appearing at the next checkpoint; (3) gear: " +
         "slot-by-slot vs. the checkpoint's item set, flagging uniques the guide uses; (4) resistances after the " +
@@ -326,6 +335,13 @@ export function registerTools(server: McpServer, log: ClientLogTailer): void {
           .array(z.enum(["passives", "gems", "gear", "resistances"]))
           .optional()
           .describe("Only run these sections (default: all)"),
+        lookaheadLevels: z
+          .number()
+          .int()
+          .min(1)
+          .max(30)
+          .optional()
+          .describe("With a .build target: how many levels ahead to list upcoming passives/gems/gear (default 10)"),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

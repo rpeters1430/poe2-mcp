@@ -68,25 +68,48 @@ function isWithinRoot(candidate: string, root: string): boolean {
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
+/** Which kind of build file a guarded read is for -- extension and wording for errors. */
+export interface BuildFileKind {
+  extension: string;
+  label: string;
+  dirLabel: string;
+}
+
+export const POB_FILE_KIND: BuildFileKind = {
+  extension: ".xml",
+  label: "PoB build file",
+  dirLabel: "the configured Path of Building Builds directory",
+};
+
+export const BUILD_PLANNER_FILE_KIND: BuildFileKind = {
+  extension: ".build",
+  label: "Build Planner (.build) file",
+  dirLabel: "the configured Path of Exile 2 BuildPlanner directory",
+};
+
 /**
  * Resolve a build path without allowing the MCP caller to escape the
- * configured PoB Builds directory through `..` segments or symlinks.
+ * configured directory through `..` segments or symlinks.
  */
-export function validatePobBuildFile(filePath: string, buildsDir: string): string {
-  const root = fs.realpathSync(buildsDir);
+export function validateBuildFileInDir(filePath: string, dir: string, kind: BuildFileKind): string {
+  const root = fs.realpathSync(dir);
   const candidate = fs.realpathSync(filePath);
   if (!isWithinRoot(candidate, root)) {
-    throw new Error("PoB build files must be inside the configured Path of Building Builds directory.");
+    throw new Error(`${kind.label}s must be inside ${kind.dirLabel}.`);
   }
-  if (path.extname(candidate).toLowerCase() !== ".xml") {
-    throw new Error("PoB build files must use the .xml extension.");
+  if (path.extname(candidate).toLowerCase() !== kind.extension) {
+    throw new Error(`${kind.label}s must use the ${kind.extension} extension.`);
   }
   const stat = fs.statSync(candidate);
-  if (!stat.isFile()) throw new Error("PoB build path must refer to a regular file.");
+  if (!stat.isFile()) throw new Error(`${kind.label} path must refer to a regular file.`);
   if (stat.size > MAX_POB_FILE_BYTES) {
-    throw new Error(`PoB build file exceeds the ${MAX_POB_FILE_BYTES} byte safety limit.`);
+    throw new Error(`${kind.label} exceeds the ${MAX_POB_FILE_BYTES} byte safety limit.`);
   }
   return candidate;
+}
+
+export function validatePobBuildFile(filePath: string, buildsDir: string): string {
+  return validateBuildFileInDir(filePath, buildsDir, POB_FILE_KIND);
 }
 
 /** Lists .xml files in a PoB Builds directory, most-recently-modified first. Metadata only, no parsing. */
@@ -104,14 +127,14 @@ export function listRecentPobBuilds(dir: string): PobBuildFileInfo[] {
     .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
 }
 
-export function readPobBuildFile(filePath: string, buildsDir: string): string {
-  const root = fs.realpathSync(buildsDir);
+export function readBuildFileInDir(filePath: string, dir: string, kind: BuildFileKind): string {
+  const root = fs.realpathSync(dir);
   const candidate = path.resolve(filePath);
   if (!isWithinRoot(candidate, root)) {
-    throw new Error("PoB build files must be inside the configured Path of Building Builds directory.");
+    throw new Error(`${kind.label}s must be inside ${kind.dirLabel}.`);
   }
-  if (path.extname(candidate).toLowerCase() !== ".xml") {
-    throw new Error("PoB build files must use the .xml extension.");
+  if (path.extname(candidate).toLowerCase() !== kind.extension) {
+    throw new Error(`${kind.label}s must use the ${kind.extension} extension.`);
   }
 
   // Open the file itself before validating its identity. Reading from this
@@ -122,21 +145,25 @@ export function readPobBuildFile(filePath: string, buildsDir: string): string {
   try {
     fd = fs.openSync(candidate, fs.constants.O_RDONLY | noFollow);
     const opened = fs.fstatSync(fd);
-    if (!opened.isFile()) throw new Error("PoB build path must refer to a regular file.");
+    if (!opened.isFile()) throw new Error(`${kind.label} path must refer to a regular file.`);
     if (opened.size > MAX_POB_FILE_BYTES) {
-      throw new Error(`PoB build file exceeds the ${MAX_POB_FILE_BYTES} byte safety limit.`);
+      throw new Error(`${kind.label} exceeds the ${MAX_POB_FILE_BYTES} byte safety limit.`);
     }
 
     const resolved = fs.realpathSync(candidate);
     if (!isWithinRoot(resolved, root)) {
-      throw new Error("PoB build files must be inside the configured Path of Building Builds directory.");
+      throw new Error(`${kind.label}s must be inside ${kind.dirLabel}.`);
     }
     const current = fs.statSync(candidate);
     if (current.dev !== opened.dev || current.ino !== opened.ino) {
-      throw new Error("PoB build file changed while it was being opened; retry the import.");
+      throw new Error(`${kind.label} changed while it was being opened; retry the import.`);
     }
     return fs.readFileSync(fd, "utf8");
   } finally {
     if (fd !== null) fs.closeSync(fd);
   }
+}
+
+export function readPobBuildFile(filePath: string, buildsDir: string): string {
+  return readBuildFileInDir(filePath, buildsDir, POB_FILE_KIND);
 }

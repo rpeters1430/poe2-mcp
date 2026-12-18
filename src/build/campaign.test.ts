@@ -153,3 +153,19 @@ test("applies the act penalty to elemental resistances only", () => {
   assert.equal(by.chaos.effective, 10);
   assert.equal(checkResistances({ fire: 100, cold: 0, lightning: 0, chaos: 0 }, campaignStageForAreaLevel(1))[0].shortfallToCap, 0);
 });
+
+test("support detection uses gemId first, then 'Support' anywhere in the skillId (real PoB2 1.0 export shapes)", async () => {
+  const { isSupportGem } = await import("./campaign.js");
+  const base = { level: 1, quality: 0, enabled: true };
+  assert.equal(isSupportGem({ ...base, nameSpec: "Prolonged Duration I", skillId: "ProlongedDurationSupportPlayer", gemId: "Metadata/Items/Gems/SupportGemPersistence" }), true);
+  assert.equal(isSupportGem({ ...base, nameSpec: "Prolonged Duration I", skillId: "ProlongedDurationSupportPlayer" }), true);
+  assert.equal(isSupportGem({ ...base, nameSpec: "Chaos Bolt", skillId: "WeaponGrantedChaosboltPlayer", gemId: "Metadata/Items/Gems/SkillGemChaosbolt" }), false);
+  assert.equal(isSupportGem({ ...base, nameSpec: "Raise Zombie", skillId: "RaiseZombiePlayer" }), false);
+});
+
+test("gear diff marks identical items as same_item and skips flasks/charms", () => {
+  const current = [item("Helm", "Morbid Visage", "Rare", { baseType: "Iron Crown" }), item("Flask1", "Life Flask", "Magic")];
+  const target = [item("Helm", "Morbid Visage", "Rare", { baseType: "Iron Crown" }), item("Flask1", "Mana Flask", "Magic"), item("Charm1", "Topaz Charm", "Magic")];
+  const slots = diffGear(current, target);
+  assert.deepEqual(slots.map((s) => [s.slot, s.status]), [["Helm", "same_item"]]);
+});

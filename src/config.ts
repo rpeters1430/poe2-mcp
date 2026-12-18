@@ -127,6 +127,32 @@ export function resolvePobBuildsDir(): string | null {
   return null;
 }
 
+/**
+ * PoE2's in-game Build Planner folder, where the game (and this server) read
+ * `.build` files. Same env-override-then-candidates shape as the PoB Builds
+ * folder above; Linux/Steam Deck players running through Proton should set
+ * POE2_BUILD_PLANNER_PATH to the compatdata Documents path explicitly.
+ */
+export function candidateBuildPlannerPaths(): string[] {
+  const home = os.homedir();
+  return [
+    path.join(home, "Documents", "My Games", "Path of Exile 2", "BuildPlanner"),
+    path.join(home, "OneDrive", "Documents", "My Games", "Path of Exile 2", "BuildPlanner"),
+  ];
+}
+
+export function resolveBuildPlannerDir(): string | null {
+  const explicit = process.env.POE2_BUILD_PLANNER_PATH;
+  if (explicit && fs.existsSync(explicit)) return explicit;
+  if (explicit) {
+    console.error(`[poe2-mcp-server] POE2_BUILD_PLANNER_PATH is set but does not exist: ${explicit}`);
+  }
+  for (const candidate of candidateBuildPlannerPaths()) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 export const GGG_API_BASE = process.env.POE2_GGG_API_BASE ?? "https://api.pathofexile.com";
 export const GGG_OAUTH_BASE = process.env.POE2_GGG_OAUTH_BASE ?? "https://www.pathofexile.com/oauth";
 export const GGG_REALM = "poe2";
