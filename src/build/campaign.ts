@@ -5,6 +5,7 @@ import type {
   PobGem,
   PobSkillGroup,
 } from "../types.js";
+import { normalizeGemId } from "./build-file.js";
 
 /**
  * Pure campaign-progress logic behind set_target_build / audit_campaign_progress:
@@ -186,15 +187,34 @@ export function normalizeName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+/**
+ * PoB2's gemId ("Metadata/Items/Gems/SupportGemPersistence") is the reliable
+ * marker; skillIds usually start with "Support" but not always (verified on a
+ * real 1.0 export: Prolonged Duration I is "ProlongedDurationSupportPlayer"),
+ * so "Support" anywhere in the skillId is the fallback, then the display name.
+ */
 export function isSupportGem(gem: PobGem): boolean {
-  if (gem.skillId && /^support/i.test(gem.skillId)) return true;
+  if (gem.gemId) return /\/SupportGem/i.test(gem.gemId);
+  if (gem.skillId && /support/i.test(gem.skillId)) return true;
   return /\bsupport\b/i.test(gem.nameSpec);
 }
 
+/**
+ * How gems are matched across the two sides. Internal ids and in-game names
+ * differ ("SupportGemPersistence" is "Prolonged Duration I"), so ids are used
+ * whenever every gem on both sides has one; otherwise display names.
+ */
+type GemKeyFn = (gem: PobGem) => string;
+
+function gemKeyFn(useIds: boolean): GemKeyFn {
+  return useIds ? (g) => `id:${normalizeGemId(g.gemId as string).toLowerCase()}` : (g) => `name:${normalizeName(g.nameSpec)}`;
+}
+
 /** A skill group's identity: its first non-support gem (PoB2 groups are "one active + its supports"). */
-function groupKey(group: PobSkillGroup): string | null {
-  const active = group.gems.find((g) => !isSupportGem(g) && g.enabled) ?? group.gems.find((g) => !isSupportGem(g));
-  return active ? normalizeName(active.nameSpec) : null;
+function groupKey(group: PobSkillGroup, key: GemKeyFn): string | null {
+  const active =
+    group.gems.find((g) => !isSupportGem(g) && g.enabled && g.nameSpec) ?? group.gems.find((g) => !isSupportGem(g) && g.nameSpec);
+  return active ? key(active) : null;
 }
 
 export interface GemLevelGap {
@@ -214,6 +234,8 @@ export interface SkillGroupDiff {
 }
 
 export interface GemDiff {
+  /** "gem_id" when every gem on both sides carried an id; "name" otherwise (less reliable across sources). */
+  matchedBy: "gem_id" | "name";
   groups: SkillGroupDiff[];
   /** Active skills on the current character that the target checkpoint doesn't use at all. */
   extraSkills: string[];
@@ -221,8 +243,8 @@ export interface GemDiff {
   upcomingGems: string[];
 }
 
-function displayName(gems: PobGem[], key: string): string {
-  return gems.find((g) => normalizeName(g.nameSpec) === key)?.nameSpec ?? key;
+function displayName(gems: PobGem[], key: string, keyFn: GemKeyFn): string {
+  return gems.find((g) => keyFn(g) === key)?.nameSpec ?? key.replace(/^(id|name):/, "");
 }
 
 export function diffGems(
@@ -230,21 +252,25 @@ export function diffGems(
   target: PobSkillGroup[],
   nextTarget: PobSkillGroup[] | null = null
 ): GemDiff {
+  const allGems = [...current, ...target, ...(nextTarget ?? [])].flatMap((g) => g.gems).filter((g) => g.nameSpec);
+  const useIds = allGems.length > 0 && allGems.every((g) => typeof g.gemId === "string" && g.gemId.length > 0);
+  const key = gemKeyFn(useIds);
+
   const currentByKey = new Map<string, PobSkillGroup>();
   for (const group of current) {
-    const key = groupKey(group);
-    if (key && !currentByKey.has(key)) currentByKey.set(key, group);
+    const k = groupKey(group, key);
+    if (k && !currentByKey.has(k)) currentByKey.set(k, group);
   }
 
   const groups: SkillGroupDiff[] = [];
   const targetKeys = new Set<string>();
   for (const tGroup of target) {
     if (!tGroup.enabled) continue;
-    const key = groupKey(tGroup);
-    if (!key || targetKeys.has(key)) continue;
-    targetKeys.add(key);
-    const skillName = displayName(tGroup.gems, key);
-    const cGroup = currentByKey.get(key);
+    const k = groupKey(tGroup, key);
+    if (!k || targetKeys.has(k)) continue;
+    targetKeys.add(k);
+    const skillName = displayName(tGroup.gems, k, key);
+    const cGroup = currentByKey.get(k);
     const tSupports = tGroup.gems.filter((g) => isSupportGem(g) && g.enabled);
 
     if (!cGroup) {
@@ -258,45 +284,44 @@ export function diffGems(
       continue;
     }
 
-    const cSupportKeys = new Set(cGroup.gems.filter(isSupportGem).map((g) => normalizeName(g.nameSpec)));
-    const tSupportKeys = new Set(tSupports.map((g) => normalizeName(g.nameSpec)));
+    const cSupportKeys = new Set(cGroup.gems.filter(isSupportGem).map(key));
+    const tSupportKeys = new Set(tSupports.map(key));
     const levelGaps: GemLevelGap[] = [];
     for (const tGem of tGroup.gems) {
       if (!tGem.enabled || tGem.level === null) continue;
-      const cGem = cGroup.gems.find((g) => normalizeName(g.nameSpec) === normalizeName(tGem.nameSpec));
+      const cGem = cGroup.gems.find((g) => key(g) === key(tGem));
       if (cGem && cGem.level !== null && cGem.level < tGem.level) {
-        levelGaps.push({ gem: tGem.nameSpec, currentLevel: cGem.level, targetLevel: tGem.level });
+        levelGaps.push({ gem: cGem.nameSpec, currentLevel: cGem.level, targetLevel: tGem.level });
       }
     }
     groups.push({
-      skill: skillName,
+      // Prefer the current side's display name: a .build target only has internal names.
+      skill: displayName(cGroup.gems, k, key) || skillName,
       status: "present",
-      missingSupports: tSupports.filter((g) => !cSupportKeys.has(normalizeName(g.nameSpec))).map((g) => g.nameSpec),
-      extraSupports: cGroup.gems
-        .filter((g) => isSupportGem(g) && !tSupportKeys.has(normalizeName(g.nameSpec)))
-        .map((g) => g.nameSpec),
+      missingSupports: tSupports.filter((g) => !cSupportKeys.has(key(g))).map((g) => g.nameSpec),
+      extraSupports: cGroup.gems.filter((g) => isSupportGem(g) && !tSupportKeys.has(key(g))).map((g) => g.nameSpec),
       levelGaps,
     });
   }
 
   const extraSkills = [...currentByKey.entries()]
-    .filter(([key]) => !targetKeys.has(key))
-    .map(([key, group]) => displayName(group.gems, key));
+    .filter(([k]) => !targetKeys.has(k))
+    .map(([k, group]) => displayName(group.gems, k, key));
 
   const upcomingGems: string[] = [];
   if (nextTarget) {
     const known = new Set<string>();
-    for (const g of [...current, ...target].flatMap((grp) => grp.gems)) known.add(normalizeName(g.nameSpec));
+    for (const g of [...current, ...target].flatMap((grp) => grp.gems)) known.add(key(g));
     for (const g of nextTarget.flatMap((grp) => (grp.enabled ? grp.gems : []))) {
-      const key = normalizeName(g.nameSpec);
-      if (g.enabled && !known.has(key)) {
-        known.add(key);
+      const k = key(g);
+      if (g.enabled && g.nameSpec && !known.has(k)) {
+        known.add(k);
         upcomingGems.push(g.nameSpec);
       }
     }
   }
 
-  return { groups, extraSkills, upcomingGems };
+  return { matchedBy: useIds ? "gem_id" : "name", groups, extraSkills, upcomingGems };
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +338,7 @@ export interface GearSlotDiff {
     mods: string[];
   };
   current: { name: string; baseType: string; rarity: string | null } | null;
-  status: "empty_slot" | "unique_missing" | "unique_equipped" | "different_item";
+  status: "empty_slot" | "unique_missing" | "unique_equipped" | "same_item" | "different_item";
 }
 
 function levelRequirement(item: InventoryItem): number | null {
@@ -335,12 +360,17 @@ export function diffGear(current: InventoryItem[], target: InventoryItem[]): Gea
 
   const out: GearSlotDiff[] = [];
   for (const tItem of target) {
-    if (!tItem.slot) continue;
+    // Flasks/charms are consumable choices a guide rarely pins down; leave them out of the comparison.
+    if (!tItem.slot || /^(flask|charm)/i.test(tItem.slot)) continue;
     const cItem = currentBySlot.get(tItem.slot) ?? null;
     const isUnique = /^unique$/i.test(tItem.rarity ?? "");
     let status: GearSlotDiff["status"];
     if (!cItem) status = "empty_slot";
     else if (isUnique) status = normalizeName(cItem.name) === normalizeName(tItem.name) ? "unique_equipped" : "unique_missing";
+    else if (
+      normalizeName(cItem.name) === normalizeName(tItem.name) &&
+      normalizeName(cItem.baseType) === normalizeName(tItem.baseType)
+    ) status = "same_item";
     else status = "different_item";
 
     out.push({

@@ -47,7 +47,9 @@ CORE CAPABILITIES & HOW TO ACT ON USER REQUESTS:
 
 7. CAMPAIGN LEVELING TOWARD A GUIDE (TARGET BUILD):
 - When the player shares a leveling guide's PoB2 code / pobb.in link, or says "this is the build I'm going for", call "set_target_build". It is separate from the active build (the character as it is now) and is never auto-replaced.
+- Guides often also ship a Build Planner ".build" file (the game's own format). Pass it too ("buildFile" contents, or "buildFilePath" for a file in the game's BuildPlanner folder): its level ranges make passive/gem timing exact per level, while the PoB keeps supplying real gear. To add one to an existing target without losing the other, pass "merge": true.
 - For "how's my build", "what should I do next", "am I ready for the act boss", after a level-up, or on entering a new act, call "audit_campaign_progress". Lead with what matters for survival: resistance shortfalls at the current act and at the next one (the campaign removes 10% elemental resistance per act), then missing skills/supports, then the next 1-3 notables with the points needed, then gear (uniques the guide relies on, empty slots).
+- With a .build target, also surface "comingUp" passives, "upcomingGems" (so the player can save uncut gems), and anything in "refundNow" / "retireNow", and relay "guideNote" text -- it's the guide author's own advice.
 - Rare items in a leveling PoB are illustrative -- judge gear by whether it covers the target's key mods, not by exact match.
 - If a section's "selection" is "pob_active_fallback", or "dataGaps" is non-empty, say so and ask before treating it as certain; "get_target_build" lists the checkpoint titles the player can pick from.
 - The resistance numbers are gear-only (no tree or campaign boss bonuses), so confirm a gap against the character sheet before calling it critical.

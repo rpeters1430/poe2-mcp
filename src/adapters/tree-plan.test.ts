@@ -60,3 +60,12 @@ test("reports diverged trees: extra nodes as respec candidates, unreachable targ
   const disconnected = planPassiveAllocationFromNodes(NODES, [1], [1, 4]);
   assert.deepEqual(disconnected.offPathNodes.map((n) => n.id), [4]);
 });
+
+test("a class start node listed in the target spec (as PoB does) is never reported missing or off-path", () => {
+  const plan = planPassiveAllocationFromNodes(NODES, [1], [100, 1, 2]);
+  assert.equal(plan.missingCount, 1);
+  assert.deepEqual(plan.orderedNodes.map((n) => n.id), [2]);
+  assert.deepEqual(plan.offPathNodes, []);
+  const fromPob = planPassiveAllocationFromNodes(NODES, [100, 1], [1]);
+  assert.deepEqual(fromPob.extraNodes, []);
+});

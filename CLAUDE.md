@@ -284,6 +284,25 @@ when the active build came from poe.ninja -- a PoB import's
 act from the latest `instance_created` area level. Every section degrades on
 its own and records why in `dataGaps`.
 
+A target can also hold a GGG **Build Planner `.build` file**
+(`src/build/build-file.ts`, JSON, format v1 "Experimental", schema verified
+against a real poe.ninja export): passives are the tree export's node `id`
+slugs (`"spells18"`), resolved to numeric ids via `tree-data.ts`'s
+`loadSlugToNodeId` (quest-reward flags like `QuestFlagRewardPassive...`
+aren't nodes and land in `nonTreePassives`); gems are BaseItemTypes paths,
+with GGG's own `Gem/`-vs-`Gems/` inconsistency folded by `normalizeGemId`.
+Internal gem names differ from in-game ones, so `diffGems` matches by
+`gemId` whenever every gem on both sides has one (`PobGem.gemId` is parsed
+from PoB's `<Gem gemId>`), falling back to names and reporting `matchedBy`.
+`level_interval` (bare number = "from this level on") drives the audit's
+due/upcoming/expired split when present (`hasLevelIntervals`); a .build
+without ranges is treated as a full snapshot. `.build` files have no item
+stats, so gear diffs still come from the PoB and the .build only adds
+per-slot `guideHints`. File reads go through `pob.ts`'s
+`validateBuildFileInDir`/`readBuildFileInDir` (same no-escape/no-symlink
+guard as PoB files) rooted at `config.ts`'s `resolveBuildPlannerDir`
+(`POE2_BUILD_PLANNER_PATH`).
+
 ## Trade Search & Upgrade Tools (No GGG Client ID Required)
 
 `src/adapters/trade.ts` interacts directly with GGG's official Path of Exile 2 trade site (`www.pathofexile.com/trade2`):

@@ -17,12 +17,16 @@ services:
       - POE2_MCP_CONFIG_DIR=/config
       - POE2_CLIENT_LOG_PATH=/game-logs/Client.txt
       - POE2_POB_BUILDS_PATH=/pob-builds
+      - POE2_BUILD_PLANNER_PATH=/build-planner
     volumes:
       # Windows host paths, e.g.:
       #   POE2_CONFIG_DIR_HOST=C:\Users\you\.config\poe2-mcp-server
       #   POE2_CLIENT_LOG_DIR_HOST=C:\Program Files (x86)\Steam\steamapps\common\Path of Exile 2\logs
       #   POE2_POB_BUILDS_DIR_HOST=C:\Users\you\Documents\Path of Building (PoE2)\Builds
+      #   POE2_BUILD_PLANNER_DIR_HOST=C:\Users\you\Documents\My Games\Path of Exile 2\BuildPlanner (optional)
       # Set these in a local .env file (see README.md's Docker section).
       - ${POE2_CONFIG_DIR_HOST}:/config
       - ${POE2_CLIENT_LOG_DIR_HOST}:/game-logs:ro
       - ${POE2_POB_BUILDS_DIR_HOST}:/pob-builds:ro
+      # Optional: falls back to an empty local folder so existing .env files keep working.
+      - ${POE2_BUILD_PLANNER_DIR_HOST:-./.build-planner}:/build-planner:ro

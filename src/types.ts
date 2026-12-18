@@ -247,6 +247,8 @@ export interface PobPlayerStat {
 export interface PobGem {
   nameSpec: string;
   skillId: string | null;
+  /** Gem item metadata path, e.g. "Metadata/Items/Gems/SupportGemPersistence" -- the most reliable support marker. */
+  gemId?: string | null;
   level: number | null;
   quality: number | null;
   enabled: boolean;
@@ -329,6 +331,56 @@ export interface PobLevelingPlan {
   gearCheckpoints: GearCheckpoint[];
 }
 
+/** A level range from a .build `level_interval`: a bare number means "from this level on" (max null). */
+export interface LevelInterval {
+  min: number | null;
+  max: number | null;
+}
+
+export interface BuildFilePassive extends LevelInterval {
+  /** PassiveSkills id as written in the file, e.g. "spells18" -- the tree export's node `id` slug. */
+  slug: string;
+  /** Numeric node id (PoB/GGG id space), or null when the slug isn't a tree node (e.g. quest-reward flags). */
+  nodeId: number | null;
+  weaponSet: number | null;
+  note: string | null;
+}
+
+export interface BuildFileGem extends LevelInterval {
+  /** Normalized BaseItemTypes id, e.g. "Metadata/Items/Gems/SupportGemPersistence" ("Gem/" folded into "Gems/"). */
+  gemId: string;
+  note: string | null;
+}
+
+export interface BuildFileSkill extends BuildFileGem {
+  supports: BuildFileGem[];
+}
+
+export interface BuildFileSlot extends LevelInterval {
+  /** Inventories id as written, e.g. "Weapon1", "Ring2". */
+  inventoryId: string;
+  /** Same canonical slot names as InventoryItem.slot ("Weapon", "Ring2", ...). */
+  slot: string | null;
+  uniqueName: string | null;
+  note: string | null;
+}
+
+/** GGG's in-game Build Planner format (`*.build`, JSON, format version 1 "Experimental"). */
+export interface BuildFilePlan {
+  name: string;
+  author: string | null;
+  description: string | null;
+  /** Ascendancy slug as in the tree export's `ascendancyId`, e.g. "Witch2", or null. */
+  ascendancy: string | null;
+  passives: BuildFilePassive[];
+  skills: BuildFileSkill[];
+  slots: BuildFileSlot[];
+  /** Passive ids that aren't tree nodes (quest-reward flags etc.), kept so nothing is silently dropped. */
+  nonTreePassives: string[];
+  /** True when at least one passive/skill/slot carries a level_interval -- i.e. a real leveling plan, not a snapshot. */
+  hasLevelIntervals: boolean;
+}
+
 export interface TargetBuildRecord {
   version: 1;
   savedAt: string;
@@ -336,9 +388,11 @@ export interface TargetBuildRecord {
   label: string | null;
   /** Where it came from (share code/pobb.in link, file path) -- informational only. */
   sourceDescription: string | null;
-  /** The PoB's own active-set snapshot (what the guide shows as its "final" state when exported). */
-  build: PobBuildSnapshot;
-  plan: PobLevelingPlan;
+  /** The PoB's own active-set snapshot (what the guide shows as its "final" state when exported); null for a .build-only target. */
+  build: PobBuildSnapshot | null;
+  plan: PobLevelingPlan | null;
+  /** The guide's .build file, when one was given; drives passive/gem timing via level_interval. Absent on older records. */
+  buildFile?: BuildFilePlan | null;
 }
 
 export type ActiveBuildOrigin =
