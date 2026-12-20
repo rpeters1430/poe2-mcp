@@ -235,6 +235,30 @@ export async function handleApi(
       return true;
     }
 
+    if (pathname === "/api/guide" && method === "GET") {
+      sendJson(res, 200, handlers.getLoadedGuideHandler());
+      return true;
+    }
+
+    if (pathname === "/api/guide" && method === "POST") {
+      const body = await readJsonBody(req);
+      const url = String(body.url ?? "").trim();
+      const label = body.label ? String(body.label) : undefined;
+      if (!url) throw new Error("Guide URL (Mobalytics, Maxroll, or pobb.in) is required");
+      sendJson(res, 200, await handlers.importGuideUrlHandler(url, label));
+      return true;
+    }
+
+    if (pathname === "/api/guide" && method === "DELETE") {
+      sendJson(res, 200, handlers.clearTargetBuildHandler());
+      return true;
+    }
+
+    if (pathname === "/api/skill-setup" && method === "GET") {
+      sendJson(res, 200, await handlers.getOptimizedSkillsHandler(characterName, log));
+      return true;
+    }
+
     sendJson(res, 404, { error: `No such API route: ${method} ${pathname}` });
     return true;
   } catch (err) {

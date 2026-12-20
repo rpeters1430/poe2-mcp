@@ -199,6 +199,15 @@ export interface StatDelta {
   delta: number | null;
 }
 
+export interface GuideItemVerdict {
+  verdict: "equip" | "keep_current" | "situational";
+  headline: string;
+  guideLabel: string;
+  matchingStats: string[];
+  missingStats: string[];
+  notes: string[];
+}
+
 export interface ItemComparison {
   source: "computed";
   comparedAt: string;
@@ -210,6 +219,7 @@ export interface ItemComparison {
   defensesBefore: DefenseStats | null;
   defensesAfter: DefenseStats | null;
   note: string;
+  guideVerdict?: GuideItemVerdict;
   /** Present when comparing a ring without an explicit slot override. */
   ringComparisons?: {
     ring1: ItemComparison;
@@ -381,6 +391,32 @@ export interface BuildFilePlan {
   hasLevelIntervals: boolean;
 }
 
+export interface GuideSkillSetup {
+  name: string;
+  role: "dps" | "utility" | "aura";
+  activeGem: string;
+  supportGems: string[];
+  notes?: string;
+}
+
+export interface GuideSlotTarget {
+  slot: string;
+  itemName?: string | null;
+  rarity?: string | null;
+  desiredStats: string[];
+  rawMods?: string[];
+}
+
+export interface GuideTargetSummary {
+  provider: "mobalytics" | "maxroll" | "pob" | "build_file";
+  url?: string | null;
+  title: string;
+  className?: string | null;
+  ascendancy?: string | null;
+  skillSetups: GuideSkillSetup[];
+  gearTargets: GuideSlotTarget[];
+}
+
 export interface TargetBuildRecord {
   version: 1;
   savedAt: string;
@@ -393,6 +429,8 @@ export interface TargetBuildRecord {
   plan: PobLevelingPlan | null;
   /** The guide's .build file, when one was given; drives passive/gem timing via level_interval. Absent on older records. */
   buildFile?: BuildFilePlan | null;
+  /** Structured guide summary (Mobalytics/Maxroll/PoB skill & gear priorities) for Ctrl+C & skill optimization. */
+  guide?: GuideTargetSummary | null;
 }
 
 export type ActiveBuildOrigin =

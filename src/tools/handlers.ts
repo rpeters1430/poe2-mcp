@@ -21,7 +21,8 @@ import {
 import { computeDefenses } from "../build/defenses.js";
 import { computeOffenseStats } from "../build/offense.js";
 import { parseItemText } from "../build/item-text.js";
-import { compareItem as compareItemCore } from "../build/compare.js";
+import { compareItem as compareItemCore, evaluateItemAgainstGuide } from "../build/compare.js";
+import { guideFromPobBuild, importGuideFromUrl } from "../build/guide-import.js";
 import { resolveAccountName, resolveBuildPlannerDir, resolvePobBuildsDir, saveAccountName } from "../config.js";
 import { fetchNinjaCharacters, fetchNinjaAsPobBuild, parseNinjaProfileUrl } from "../adapters/poe-ninja.js";
 import {
@@ -625,9 +626,23 @@ export async function compareItem(
     inventory = pobBuildToInventorySnapshot(active.build, active.identity.characterName ?? undefined);
     activeBuildCtx = activeBuildContext(active);
   }
-  const result = compareItemCore(inventory, parseItemText(text), slot);
+  const parsedCandidate = parseItemText(text);
+  const result = compareItemCore(inventory, parsedCandidate, slot);
+
+  let guideVerdict = undefined;
+  const target = loadTargetBuild();
+  if (target) {
+    const guide =
+      target.guide ??
+      (target.build ? guideFromPobBuild(target.build, target.label, target.sourceDescription) : null);
+    if (guide) {
+      guideVerdict = evaluateItemAgainstGuide(result, parsedCandidate, guide, target.label);
+    }
+  }
+
   return {
     ...result,
+    ...(guideVerdict ? { guideVerdict } : {}),
     ...(clipboardInfo ? { clipboard: clipboardInfo } : {}),
     ...(activeBuildCtx ? { activeBuild: activeBuildCtx } : {}),
   };
@@ -972,6 +987,86 @@ export function getTargetBuildHandler() {
 
 export function clearTargetBuildHandler() {
   return { cleared: clearTargetBuild() };
+}
+
+export async function importGuideUrlHandler(url: string, label?: string) {
+  const imported = await importGuideFromUrl(url);
+  const record = saveTargetBuild(
+    {
+      build: imported.build,
+      plan: imported.plan,
+      buildFile: null,
+      guide: imported.guide,
+    },
+    {
+      label: label?.trim() || imported.guide.title,
+      sourceDescription: imported.sourceDescription,
+    }
+  );
+  return {
+    success: true,
+    guide: record.guide,
+    label: record.label,
+    sourceDescription: record.sourceDescription,
+    savedAt: record.savedAt,
+  };
+}
+
+export function getLoadedGuideHandler() {
+  const record = loadTargetBuild();
+  if (!record) return { available: false, guide: null };
+  const guide =
+    record.guide ??
+    (record.build ? guideFromPobBuild(record.build, record.label, record.sourceDescription) : null);
+  return {
+    available: Boolean(guide),
+    label: record.label,
+    sourceDescription: record.sourceDescription,
+    savedAt: record.savedAt,
+    guide,
+  };
+}
+
+export async function getOptimizedSkillsHandler(
+  characterName: string | undefined,
+  log: ClientLogTailer
+) {
+  const loaded = getLoadedGuideHandler();
+  let currentSkills: Array<{ name: string; gems: string[] }> = [];
+  try {
+    const inv = await getInventory(characterName, log);
+    currentSkills = (inv.skills ?? []).map((s: any) => ({
+      name: s.name || s.activeGem || "Skill",
+      gems: Array.isArray(s.gems)
+        ? s.gems.map((g: any) => (typeof g === "string" ? g : g.name)).filter(Boolean)
+        : [],
+    }));
+  } catch {
+    // Character inventory may not be loaded yet; guide setups are still useful.
+  }
+
+  const ownedGems = new Set<string>();
+  for (const s of currentSkills) {
+    for (const g of s.gems) ownedGems.add(g.toLowerCase());
+  }
+
+  const setups = (loaded.guide?.skillSetups ?? []).map((setup) => {
+    const missingSupports = setup.supportGems.filter((g) => !ownedGems.has(g.toLowerCase()));
+    const hasActive = ownedGems.has(setup.activeGem.toLowerCase());
+    return {
+      ...setup,
+      hasActive,
+      missingSupports,
+    };
+  });
+
+  return {
+    available: Boolean(loaded.guide),
+    guideTitle: loaded.guide?.title ?? loaded.label ?? null,
+    provider: loaded.guide?.provider ?? null,
+    setups,
+    currentSkills,
+  };
 }
 
 export interface AuditCampaignOptions {

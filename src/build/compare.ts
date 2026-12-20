@@ -1,4 +1,13 @@
-import type { DefenseStats, InventoryItem, InventorySnapshot, ItemComparison, ParsedItemText, StatDelta } from "../types.js";
+import type {
+  DefenseStats,
+  GuideItemVerdict,
+  GuideTargetSummary,
+  InventoryItem,
+  InventorySnapshot,
+  ItemComparison,
+  ParsedItemText,
+  StatDelta,
+} from "../types.js";
 import { parseMods, sumStat } from "./mod-parser.js";
 import { computeDefenses } from "./defenses.js";
 import { normalizeEquipmentSlot } from "./slots.js";
@@ -218,4 +227,158 @@ export function compareItem(
   }
 
   return compareSingleSlot(inventory, candidate, slot);
+}
+
+const GUIDE_STAT_KEYWORDS: Array<{ pattern: RegExp; stat: string; label: string }> = [
+  { pattern: /\blife\b/i, stat: "maximum_life", label: "Maximum Life" },
+  { pattern: /\benergy shield\b|\bes\b/i, stat: "maximum_energy_shield", label: "Energy Shield" },
+  { pattern: /\barmour\b|\barmor\b/i, stat: "armour", label: "Armour" },
+  { pattern: /\bevasion\b/i, stat: "evasion_rating", label: "Evasion" },
+  { pattern: /\bmana\b/i, stat: "maximum_mana", label: "Maximum Mana" },
+  { pattern: /\bspirit\b/i, stat: "maximum_spirit", label: "Spirit" },
+  { pattern: /\bfire res/i, stat: "fire_resistance", label: "Fire Resistance" },
+  { pattern: /\bcold res/i, stat: "cold_resistance", label: "Cold Resistance" },
+  { pattern: /\blightning res/i, stat: "lightning_resistance", label: "Lightning Resistance" },
+  { pattern: /\bchaos res/i, stat: "chaos_resistance", label: "Chaos Resistance" },
+  { pattern: /\ball elemental res/i, stat: "all_elemental_resistances", label: "All Elemental Resistances" },
+  { pattern: /\bmovement speed\b/i, stat: "movement_speed", label: "Movement Speed" },
+  { pattern: /\battack speed\b/i, stat: "attack_speed", label: "Attack Speed" },
+  { pattern: /\bcast speed\b/i, stat: "cast_speed", label: "Cast Speed" },
+  { pattern: /\bcrit/i, stat: "critical_hit_chance", label: "Critical Chance / Damage" },
+  { pattern: /\blevel of all\b|\b\+\d+ to level\b/i, stat: "gem_level", label: "+Level of Skills" },
+  { pattern: /\bphysical damage\b/i, stat: "physical_damage", label: "Physical Damage" },
+  { pattern: /\belemental damage\b/i, stat: "elemental_damage", label: "Elemental Damage" },
+];
+
+function extractDesiredGuideStats(desiredStats: string[]): Map<string, string> {
+  const wanted = new Map<string, string>();
+  const parsed = parseMods(desiredStats);
+  for (const mod of parsed) {
+    for (const match of mod.matches) {
+      if (!wanted.has(match.stat)) wanted.set(match.stat, match.stat.replace(/_/g, " "));
+    }
+  }
+  for (const line of desiredStats) {
+    for (const kw of GUIDE_STAT_KEYWORDS) {
+      if (kw.pattern.test(line) && !wanted.has(kw.stat)) {
+        wanted.set(kw.stat, kw.label);
+      }
+    }
+  }
+  return wanted;
+}
+
+/**
+ * Evaluates a Ctrl+C / compared item against the loaded guide's target gear
+ * for that slot, producing a plain-English equip/keep verdict.
+ */
+export function evaluateItemAgainstGuide(
+  comparison: ItemComparison,
+  candidate: ParsedItemText,
+  guide: GuideTargetSummary,
+  label?: string | null
+): GuideItemVerdict {
+  const guideLabel = label || guide.title || "Loaded Guide";
+  const slot = comparison.slot;
+  const target = slot
+    ? guide.gearTargets.find(
+        (g) => g.slot === slot || (slot === "Ring2" && g.slot === "Ring")
+      ) ?? null
+    : null;
+
+  const candidateParsed = parseMods(candidate.mods);
+  const candidateStats = new Set<string>();
+  for (const mod of candidateParsed) for (const m of mod.matches) candidateStats.add(m.stat);
+  for (const line of candidate.mods) {
+    for (const kw of GUIDE_STAT_KEYWORDS) {
+      if (kw.pattern.test(line)) candidateStats.add(kw.stat);
+    }
+  }
+
+  const notes: string[] = [];
+  if (target?.rarity?.toLowerCase() === "unique" && target.itemName) {
+    const sameUnique = candidate.name.toLowerCase().includes(target.itemName.toLowerCase());
+    if (sameUnique) {
+      return {
+        verdict: "equip",
+        headline: `EQUIP — Matches guide unique (${target.itemName})`,
+        guideLabel,
+        matchingStats: [target.itemName],
+        missingStats: [],
+        notes: [`Your guide recommends ${target.itemName} for ${slot}.`],
+      };
+    }
+    notes.push(`Guide targets unique "${target.itemName}" in ${slot}.`);
+  }
+
+  const wanted = target ? extractDesiredGuideStats(target.desiredStats) : new Map<string, string>();
+  const matchingStats: string[] = [];
+  const missingStats: string[] = [];
+
+  for (const [stat, display] of wanted.entries()) {
+    if (candidateStats.has(stat)) matchingStats.push(display);
+    else missingStats.push(display);
+  }
+
+  // Score net stat deltas, weighting guide-desired stats higher
+  let score = 0;
+  for (const d of comparison.statDeltas) {
+    if (d.delta === null) continue;
+    const weight = wanted.has(d.stat) ? 2 : 1;
+    score += d.delta * weight;
+  }
+
+  // Empty slot -> almost always equip if it has useful stats
+  if (!comparison.current && slot) {
+    return {
+      verdict: "equip",
+      headline: `EQUIP — ${slot} slot is currently empty`,
+      guideLabel,
+      matchingStats,
+      missingStats,
+      notes: notes.length ? notes : [`No item currently equipped in ${slot}.`],
+    };
+  }
+
+  if (wanted.size > 0 && matchingStats.length === 0 && score <= 0) {
+    return {
+      verdict: "keep_current",
+      headline: "KEEP CURRENT — Missing your guide's priority stats",
+      guideLabel,
+      matchingStats,
+      missingStats,
+      notes: [...notes, `Matches 0 of ${wanted.size} priority stats for ${slot ?? "this slot"}.`],
+    };
+  }
+
+  if (score > 0 && (wanted.size === 0 || matchingStats.length >= Math.ceil(wanted.size / 2))) {
+    return {
+      verdict: "equip",
+      headline: "EQUIP — Upgrade for your guide",
+      guideLabel,
+      matchingStats,
+      missingStats,
+      notes: [...notes, `Matches ${matchingStats.length} guide priority stat(s) with positive net stat gain.`],
+    };
+  }
+
+  if (score < 0 && matchingStats.length <= missingStats.length) {
+    return {
+      verdict: "keep_current",
+      headline: "KEEP CURRENT — Downgrade vs equipped gear",
+      guideLabel,
+      matchingStats,
+      missingStats,
+      notes: [...notes, "Equipped item provides stronger overall stats for your guide."],
+    };
+  }
+
+  return {
+    verdict: "situational",
+    headline: "SITUATIONAL — Trade-offs vs equipped item",
+    guideLabel,
+    matchingStats,
+    missingStats,
+    notes: [...notes, "Check resistance caps and DPS/defense deltas below before swapping."],
+  };
 }
