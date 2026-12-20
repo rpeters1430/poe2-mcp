@@ -13,35 +13,43 @@ function assertSize(text: string, maxBytes: number, label: string): void {
   }
 }
 
-function assertAllowedRemote(url: URL): void {
-  if (url.protocol !== "https:" || !ALLOWED_REMOTE_HOSTS.has(url.hostname.toLowerCase())) {
-    throw new Error(`Remote PoB imports are not allowed from ${url.hostname || url.toString()}.`);
+function assertAllowedRemote(url: URL, allowedHosts: Set<string>, label: string): void {
+  if (url.protocol !== "https:" || !allowedHosts.has(url.hostname.toLowerCase())) {
+    throw new Error(`${label} are not allowed from ${url.hostname || url.toString()}.`);
   }
   if (url.username || url.password || (url.port && url.port !== "443")) {
-    throw new Error("Remote PoB import URLs may not contain credentials or nonstandard ports.");
+    throw new Error(`${label} URLs may not contain credentials or nonstandard ports.`);
   }
 }
 
-async function fetchTextLimited(input: string, redirectsLeft = 3): Promise<string> {
+export async function fetchAllowedText(
+  input: string,
+  allowedHosts: Set<string> = ALLOWED_REMOTE_HOSTS,
+  label = "Remote PoB imports",
+  redirectsLeft = 3
+): Promise<string> {
   const url = new URL(input);
-  assertAllowedRemote(url);
+  assertAllowedRemote(url, allowedHosts, label);
   const resp = await fetch(url, {
-    headers: { "User-Agent": "poe2-mcp-server/0.1.0" },
+    headers: {
+      "User-Agent": "poe2-mcp-server/0.1.0",
+      Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.8",
+    },
     redirect: "manual",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 
   if (resp.status >= 300 && resp.status < 400) {
-    if (redirectsLeft <= 0) throw new Error("Remote PoB import exceeded the redirect limit.");
+    if (redirectsLeft <= 0) throw new Error(`${label} exceeded the redirect limit.`);
     const location = resp.headers.get("location");
-    if (!location) throw new Error(`Remote PoB import returned HTTP ${resp.status} without a redirect location.`);
-    return fetchTextLimited(new URL(location, url).toString(), redirectsLeft - 1);
+    if (!location) throw new Error(`${label} returned HTTP ${resp.status} without a redirect location.`);
+    return fetchAllowedText(new URL(location, url).toString(), allowedHosts, label, redirectsLeft - 1);
   }
   if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
 
   const declaredLength = Number(resp.headers.get("content-length"));
   if (Number.isFinite(declaredLength) && declaredLength > MAX_REMOTE_BYTES) {
-    throw new Error(`Remote PoB import exceeds the ${MAX_REMOTE_BYTES} byte safety limit.`);
+    throw new Error(`${label} exceeds the ${MAX_REMOTE_BYTES} byte safety limit.`);
   }
   if (!resp.body) return "";
 
@@ -54,11 +62,15 @@ async function fetchTextLimited(input: string, redirectsLeft = 3): Promise<strin
     total += value.byteLength;
     if (total > MAX_REMOTE_BYTES) {
       await reader.cancel();
-      throw new Error(`Remote PoB import exceeds the ${MAX_REMOTE_BYTES} byte safety limit.`);
+      throw new Error(`${label} exceeds the ${MAX_REMOTE_BYTES} byte safety limit.`);
     }
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+async function fetchTextLimited(input: string, redirectsLeft = 3): Promise<string> {
+  return fetchAllowedText(input, ALLOWED_REMOTE_HOSTS, "Remote PoB imports", redirectsLeft);
 }
 
 /**

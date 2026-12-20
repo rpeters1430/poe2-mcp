@@ -80,8 +80,23 @@ async function speak(rawText: string): Promise<void> {
 
   const platform = os.platform();
   if (platform === "linux") {
-    // Requires `espeak-ng` or similar TTS to be installed; adjust as needed.
-    await runCommand("espeak-ng", [sanitized]);
+    // Try common Linux TTS utilities across Fedora, Ubuntu, and CachyOS/Arch.
+    const linuxTts: Array<[string, string[]]> = [
+      ["espeak-ng", [sanitized]],
+      ["spd-say", [sanitized]],
+      ["espeak", [sanitized]],
+    ];
+    let lastErr: unknown;
+    for (const [cmd, args] of linuxTts) {
+      try {
+        await runCommand(cmd, args);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      }
+    }
+    throw lastErr ?? new Error("No Linux TTS utility found (install espeak-ng or speech-dispatcher)");
   } else if (platform === "darwin") {
     await runCommand("say", [sanitized]);
   } else if (platform === "win32") {

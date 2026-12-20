@@ -2,7 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { configDir } from "../config.js";
-import type { BuildFilePlan, PobBuildSnapshot, PobLevelingPlan, TargetBuildRecord } from "../types.js";
+import type {
+  BuildFilePlan,
+  GuideTargetSummary,
+  PobBuildSnapshot,
+  PobLevelingPlan,
+  TargetBuildRecord,
+} from "../types.js";
 
 /**
  * The build the player is leveling TOWARD (a guide's PoB, usually with one
@@ -22,15 +28,24 @@ function isTargetRecord(value: unknown): value is TargetBuildRecord {
     value &&
       typeof value === "object" &&
       (value as TargetBuildRecord).version === 1 &&
-      ((value as TargetBuildRecord).plan || (value as TargetBuildRecord).buildFile)
+      ((value as TargetBuildRecord).plan ||
+        (value as TargetBuildRecord).buildFile ||
+        (value as TargetBuildRecord).guide)
   );
 }
 
 export function saveTargetBuild(
-  parts: { build: PobBuildSnapshot | null; plan: PobLevelingPlan | null; buildFile: BuildFilePlan | null },
+  parts: {
+    build: PobBuildSnapshot | null;
+    plan: PobLevelingPlan | null;
+    buildFile: BuildFilePlan | null;
+    guide?: GuideTargetSummary | null;
+  },
   options: { label?: string | null; sourceDescription?: string | null } = {}
 ): TargetBuildRecord {
-  if (!parts.plan && !parts.buildFile) throw new Error("A target build needs a PoB export, a .build file, or both.");
+  if (!parts.plan && !parts.buildFile && !parts.guide) {
+    throw new Error("A target build needs a PoB export, a .build file, or a guide URL.");
+  }
   const record: TargetBuildRecord = {
     version: 1,
     savedAt: new Date().toISOString(),
@@ -39,6 +54,7 @@ export function saveTargetBuild(
     build: parts.build,
     plan: parts.plan,
     buildFile: parts.buildFile,
+    guide: parts.guide ?? null,
   };
   fs.mkdirSync(configDir(), { recursive: true });
   const target = targetBuildPath();
@@ -57,7 +73,13 @@ export function loadTargetBuild(): TargetBuildRecord | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(targetBuildPath(), "utf8"));
     if (!isTargetRecord(parsed)) return null;
-    return { ...parsed, build: parsed.build ?? null, plan: parsed.plan ?? null, buildFile: parsed.buildFile ?? null };
+    return {
+      ...parsed,
+      build: parsed.build ?? null,
+      plan: parsed.plan ?? null,
+      buildFile: parsed.buildFile ?? null,
+      guide: parsed.guide ?? null,
+    };
   } catch {
     return null;
   }

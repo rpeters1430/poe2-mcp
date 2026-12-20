@@ -51,11 +51,13 @@ export function candidateClientLogPaths(): string[] {
       path.join(home, "Library", "Application Support", "Path of Exile 2", "logs", "Client.txt")
     );
   } else {
-    // Linux, typically via Steam Play/Proton.
+    // Linux, typically via Steam Play/Proton (Fedora, Ubuntu, CachyOS/Arch, Flatpak, Snap).
     candidates.push(
       path.join(home, ".local", "share", "Steam", "steamapps", "common", "Path of Exile 2", "logs", "Client.txt"),
       path.join(home, ".steam", "steam", "steamapps", "common", "Path of Exile 2", "logs", "Client.txt"),
-      path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam", "steamapps", "common", "Path of Exile 2", "logs", "Client.txt")
+      path.join(home, ".steam", "root", "steamapps", "common", "Path of Exile 2", "logs", "Client.txt"),
+      path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam", "steamapps", "common", "Path of Exile 2", "logs", "Client.txt"),
+      path.join(home, "snap", "steam", "common", ".local", "share", "Steam", "steamapps", "common", "Path of Exile 2", "logs", "Client.txt")
     );
   }
 
@@ -89,10 +91,14 @@ export function resolveClientLogPath(): string | null {
  */
 export function candidatePobBuildsPaths(): string[] {
   const home = os.homedir();
-  return [
+  const candidates = [
     path.join(home, "Documents", "Path of Building (PoE2)", "Builds"),
     path.join(home, "OneDrive", "Documents", "Path of Building (PoE2)", "Builds"),
   ];
+  if (os.platform() === "linux") {
+    candidates.push(path.join(home, ".local", "share", "Path of Building (PoE2)", "Builds"));
+  }
+  return candidates;
 }
 
 /**
@@ -135,10 +141,33 @@ export function resolvePobBuildsDir(): string | null {
  */
 export function candidateBuildPlannerPaths(): string[] {
   const home = os.homedir();
-  return [
+  const candidates = [
     path.join(home, "Documents", "My Games", "Path of Exile 2", "BuildPlanner"),
     path.join(home, "OneDrive", "Documents", "My Games", "Path of Exile 2", "BuildPlanner"),
   ];
+  if (os.platform() === "linux") {
+    const protonSuffix = path.join(
+      "steamapps",
+      "compatdata",
+      "2694490",
+      "pfx",
+      "drive_c",
+      "users",
+      "steamuser",
+      "Documents",
+      "My Games",
+      "Path of Exile 2",
+      "BuildPlanner"
+    );
+    candidates.push(
+      path.join(home, ".local", "share", "Steam", protonSuffix),
+      path.join(home, ".steam", "steam", protonSuffix),
+      path.join(home, ".steam", "root", protonSuffix),
+      path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam", protonSuffix),
+      path.join(home, "snap", "steam", "common", ".local", "share", "Steam", protonSuffix)
+    );
+  }
+  return candidates;
 }
 
 export function resolveBuildPlannerDir(): string | null {

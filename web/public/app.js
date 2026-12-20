@@ -442,6 +442,39 @@ function renderStatDeltasTable(statDeltas) {
   `;
 }
 
+function renderGuideVerdictBanner(verdict) {
+  if (!verdict) return "";
+  const color =
+    verdict.verdict === "equip"
+      ? "var(--good)"
+      : verdict.verdict === "keep_current"
+        ? "var(--bad)"
+        : "var(--warn, #e5a93c)";
+  const icon = verdict.verdict === "equip" ? "✅" : verdict.verdict === "keep_current" ? "⛔" : "⚖️";
+  const matched =
+    verdict.matchingStats?.length > 0
+      ? `<div><strong>Matches guide:</strong> ${escapeHtml(verdict.matchingStats.join(", "))}</div>`
+      : "";
+  const missing =
+    verdict.missingStats?.length > 0
+      ? `<div><strong>Missing from guide:</strong> ${escapeHtml(verdict.missingStats.join(", "))}</div>`
+      : "";
+  const notes =
+    verdict.notes?.length > 0
+      ? `<div style="color:var(--text-dim);font-size:12px;margin-top:4px;">${escapeHtml(verdict.notes.join(" "))}</div>`
+      : "";
+
+  return `
+    <div class="recommendation-box" style="border-left:4px solid ${color};margin-bottom:14px;">
+      <div style="font-size:15px;font-weight:700;color:${color};">${icon} ${escapeHtml(verdict.headline)}</div>
+      <div style="font-size:12px;color:var(--text-dim);margin-bottom:6px;">Guide: ${escapeHtml(verdict.guideLabel)}</div>
+      ${matched}
+      ${missing}
+      ${notes}
+    </div>
+  `;
+}
+
 function renderComparison(result) {
   const el = document.getElementById("compare-result");
   if (result.error) {
@@ -463,6 +496,7 @@ function renderComparison(result) {
     const chosenComp = isRing1Rec ? rc.ring1 : rc.ring2;
 
     el.innerHTML = `
+      ${renderGuideVerdictBanner(result.guideVerdict)}
       <div class="recommendation-box">
         <strong>✨ Recommended Replacement: ${rc.recommendedSlot === "Ring" ? "Ring 1 (Left Slot)" : "Ring 2 (Right Slot)"}</strong> &bull; 
         ${escapeHtml(rc.recommendationReason)}
@@ -502,6 +536,7 @@ function renderComparison(result) {
 
   // Standard Single Slot Comparison
   el.innerHTML = `
+    ${renderGuideVerdictBanner(result.guideVerdict)}
     <!-- Side by Side Item Cards -->
     <div class="item-compare-cards">
       ${renderItemCard(result.current, `Currently Equipped (${result.slot ?? "Slot"})`, false)}
@@ -921,11 +956,113 @@ document.getElementById("latest-drop-hud").addEventListener("click", () => {
 
 document.getElementById("btn-create-trade-search").addEventListener("click", handleCreateTradeSearch);
 
+// ---- Guide & Optimized Skill Setup --------------------------------
+
+async function refreshGuideAndSkills() {
+  const container = document.getElementById("guide-skill-optimizer");
+  if (!container) return;
+
+  try {
+    const data = await api("/api/skill-setup");
+    if (!data.available) {
+      container.innerHTML = `<p class="hint">No guide loaded yet. Paste a Mobalytics, Maxroll, or pobb.in URL above to enable guide-aware Ctrl+C verdicts and optimized skill gem setups.</p>`;
+      return;
+    }
+
+    const setups = data.setups ?? [];
+    if (setups.length === 0) {
+      container.innerHTML = `<p class="hint">Loaded guide: <strong>${escapeHtml(data.guideTitle ?? "Guide")}</strong> (${escapeHtml(data.provider ?? "guide")}). No skill gem groups were found in this guide.</p>`;
+      return;
+    }
+
+    const roleOrder = { dps: 0, aura: 1, utility: 2 };
+    const sorted = [...setups].sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9));
+
+    const cards = sorted
+      .map((s) => {
+        const badgeLabel = s.role === "dps" ? "PRIMARY DPS" : s.role === "aura" ? "AURA / SPIRIT" : "UTILITY";
+        const badgeColor = s.role === "dps" ? "var(--good)" : s.role === "aura" ? "#7aa2f7" : "var(--text-dim)";
+        const supports = (s.supportGems ?? [])
+          .map((g) => {
+            const isMissing = (s.missingSupports ?? []).some((m) => m.toLowerCase() === g.toLowerCase());
+            return `<span class="panel-tag" style="margin:2px 4px 2px 0;${isMissing ? "border-color:var(--bad);color:var(--bad);" : ""}" title="${isMissing ? "Not currently equipped" : "Equipped"}">${escapeHtml(g)}${isMissing ? " (missing)" : ""}</span>`;
+          })
+          .join("");
+
+        return `
+          <div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;background:rgba(255,255,255,0.02);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong>${escapeHtml(s.activeGem)}${s.hasActive === false ? ' <span style="color:var(--bad);font-size:12px;">(missing)</span>' : ""}</strong>
+              <span class="panel-tag" style="color:${badgeColor};border-color:${badgeColor};">${badgeLabel}</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;">
+              <span style="font-size:12px;color:var(--text-dim);margin-right:6px;">Supports:</span>
+              ${supports || '<span class="hint">None</span>'}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    container.innerHTML = `
+      <div style="margin-bottom:8px;">
+        <strong>Loaded Guide:</strong> ${escapeHtml(data.guideTitle ?? "Guide")}
+        <span class="panel-tag" style="margin-left:6px;">${escapeHtml(data.provider ?? "guide")}</span>
+      </div>
+      <h4 style="margin:8px 0;">⚔️ Optimized Skill Gem Setup (DPS &amp; Utility)</h4>
+      ${cards}
+    `;
+  } catch (err) {
+    container.innerHTML = `<p class="error">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+const importGuideBtn = document.getElementById("btn-import-guide");
+if (importGuideBtn) {
+  importGuideBtn.addEventListener("click", async () => {
+    const url = document.getElementById("guide-url-input")?.value.trim();
+    const label = document.getElementById("guide-label-input")?.value.trim() || undefined;
+    if (!url) {
+      showToast("Input Required", "Paste a Mobalytics, Maxroll, or pobb.in URL first", "warning");
+      return;
+    }
+
+    importGuideBtn.classList.add("btn-spinning");
+    importGuideBtn.textContent = "Loading Guide...";
+    try {
+      const res = await api("/api/guide", {
+        method: "POST",
+        body: JSON.stringify({ url, label }),
+      });
+      showToast("Guide Loaded!", `Loaded "${res.label || res.guide?.title}"`, "info");
+      await refreshGuideAndSkills();
+      if (document.getElementById("item-text")?.value.trim()) {
+        await compareItem();
+      }
+    } catch (err) {
+      showToast("Guide Import Failed", err.message, "critical");
+    } finally {
+      importGuideBtn.classList.remove("btn-spinning");
+      importGuideBtn.textContent = "Load Guide";
+    }
+  });
+}
+
+const clearGuideBtn = document.getElementById("btn-clear-guide");
+if (clearGuideBtn) {
+  clearGuideBtn.addEventListener("click", async () => {
+    await api("/api/guide", { method: "DELETE" });
+    showToast("Guide Cleared", "Removed loaded guide target", "info");
+    await refreshGuideAndSkills();
+  });
+}
+
 // ---- Initial Load -------------------------------------------------
 
 refreshCharacter();
 refreshEvents();
 refreshServerStatus();
+refreshGuideAndSkills();
 setInterval(refreshEvents, 1500);
 setInterval(refreshServerStatus, 1500);
 connectWs();
